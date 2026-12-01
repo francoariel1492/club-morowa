@@ -128,6 +128,7 @@ export interface Outbox {
   attempts: number;
   createdAt: string;
   providerId?: string;
+  providerStatusAt?: string;
   error?: string;
   nextAttempt?: string;
 }

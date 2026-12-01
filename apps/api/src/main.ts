@@ -20,11 +20,13 @@ import { randomBytes, createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  applyResendWebhook,
   mailConfigured,
   processMailQueue,
   queueAccessEmail,
   requireMail,
   testMailRecipient,
+  verifyResendWebhook,
 } from "./mail";
 import { customerForEmail } from "./identity";
 import { bootstrap } from "./bootstrap";
@@ -153,6 +155,39 @@ class Api {
       service: "Club Morowa",
       revision: process.env.RENDER_GIT_COMMIT?.slice(0, 12) || "local",
     };
+  }
+  @Post("webhooks/resend") async resendWebhook(@Req() req: Request) {
+    const secret = process.env.RESEND_WEBHOOK_SECRET,
+      rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    if (!secret)
+      throw new HttpException("Webhook de correo no configurado.", 503);
+    if (!rawBody) throw new HttpException("Webhook inválido.", 400);
+    let event;
+    try {
+      event = verifyResendWebhook(
+        rawBody,
+        {
+          "svix-id": req.get("svix-id"),
+          "svix-timestamp": req.get("svix-timestamp"),
+          "svix-signature": req.get("svix-signature"),
+        },
+        secret,
+      );
+    } catch {
+      throw new HttpException("Webhook inválido.", 401);
+    }
+    const updated = await store.tx((s) => applyResendWebhook(s, event));
+    if (
+      !updated &&
+      [
+        "email.sent",
+        "email.delivered",
+        "email.bounced",
+        "email.failed",
+      ].includes(event.type)
+    )
+      throw new HttpException("El correo todavía no está sincronizado.", 503);
+    return { ok: true };
   }
   @Get("session") session(@Req() req: Request) {
     return store.tx((s) => {
@@ -846,7 +881,15 @@ async function main() {
   };
   if (process.env.NODE_ENV === "production")
     app.getHttpAdapter().getInstance().set("trust proxy", 1);
-  app.use(json({ limit: "12mb" }));
+  app.use(
+    json({
+      limit: "12mb",
+      verify(req, _res, body) {
+        if (req.url?.split("?")[0] === "/api/webhooks/resend")
+          (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
+      },
+    }),
+  );
   app.use(helmet());
   app.use(cookieParser());
   const origins = new Set([
@@ -865,6 +908,7 @@ async function main() {
   app.use((req: Request, res: Response, next: () => void) => {
     if (
       req.method === "POST" &&
+      req.path !== "/api/webhooks/resend" &&
       (!req.headers.origin || !origins.has(req.headers.origin))
     ) {
       res.status(403).json({ message: "Origen no autorizado." });
@@ -873,7 +917,8 @@ async function main() {
     next();
   });
   app.use((req: Request, res: Response, next: () => void) => {
-    if (req.method === "POST") res.once("finish", wakeMail);
+    if (req.method === "POST" && req.path !== "/api/webhooks/resend")
+      res.once("finish", wakeMail);
     next();
   });
   app.useGlobalFilters({

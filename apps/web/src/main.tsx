@@ -74,6 +74,17 @@ function Pill({ value }: { value: string }) {
     </span>
   );
 }
+function EmailStatus({ value }: { value: string }) {
+  const status: Record<string, [string, string]> = {
+    pending: ["Pendiente", "warn"],
+    sent: ["Enviado", "good"],
+    delivered: ["Entregado", "good"],
+    bounced: ["Rebotó", "bad"],
+    failed: ["Falló", "bad"],
+  };
+  const [label, tone] = status[value] || [value, ""];
+  return <span className={"pill " + tone}>{label}</span>;
+}
 function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="empty">
@@ -2902,12 +2913,9 @@ function Messages({ data, cmd }: { data: View; cmd: Command }) {
             <div className="line-item" key={o.id}>
               <span>
                 {o.subject}
-                <small>
-                  {o.to} · {o.attempts} intentos
-                  {o.error && <span role="status"> · {o.error}</span>}
-                </small>
+                <small>{o.to}</small>
               </span>
-              <Pill value={o.status} />
+              <EmailStatus value={o.status} />
               {data.demo && (
                 <select
                   aria-label="Simular estado de email"

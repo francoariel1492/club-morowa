@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import nodemailer from "nodemailer";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
+  applyResendWebhook,
   mailConfigured,
   requireMail,
   deliver,
   processMailQueue,
   queueAccessEmail,
+  verifyResendWebhook,
 } from "../apps/api/src/mail";
 import { emptyState, publicView, type Outbox } from "../apps/api/src/domain";
 const item: Outbox = {
@@ -230,6 +232,75 @@ test("no envía enlaces vencidos o reemplazados en la cola", async () => {
   await processMailQueue(s, item.createdAt, {}, send);
   assert.equal(calls, 1);
   assert.equal(s.outbox[0].status, "sent");
+});
+
+test("verifica la firma Svix y rechaza contenido o timestamps alterados", () => {
+  const secret = `whsec_${Buffer.from("private-test-key").toString("base64")}`,
+    id = "msg_test",
+    now = Date.parse("2026-11-12T12:00:00.000Z"),
+    timestamp = String(now / 1000),
+    rawBody = Buffer.from(
+      JSON.stringify({
+        type: "email.delivered",
+        created_at: "2026-11-12T12:00:00.000Z",
+        data: { email_id: "provider-test" },
+      }),
+    ),
+    signature = createHmac(
+      "sha256",
+      Buffer.from(secret.slice("whsec_".length), "base64"),
+    )
+      .update(`${id}.${timestamp}.`)
+      .update(rawBody)
+      .digest("base64"),
+    headers = {
+      "svix-id": id,
+      "svix-timestamp": timestamp,
+      "svix-signature": `v1,${signature}`,
+    };
+  assert.equal(
+    verifyResendWebhook(rawBody, headers, secret, now).type,
+    "email.delivered",
+  );
+  assert.throws(
+    () => verifyResendWebhook(Buffer.from("tampered"), headers, secret, now),
+    /firma del webhook no es válida/,
+  );
+  assert.throws(
+    () => verifyResendWebhook(rawBody, headers, secret, now + 6 * 60 * 1000),
+    /firma del webhook venció/,
+  );
+});
+
+test("actualiza estados de Resend sin retroceder eventos ya aplicados", () => {
+  const s = emptyState();
+  s.outbox.push({
+    ...item,
+    providerId: "provider-test",
+    status: "sent",
+  });
+  assert.equal(
+    applyResendWebhook(s, {
+      type: "email.delivered",
+      created_at: "2026-11-12T12:01:00.000Z",
+      data: { email_id: "provider-test" },
+    }),
+    true,
+  );
+  assert.equal(s.outbox[0].status, "delivered");
+  applyResendWebhook(s, {
+    type: "email.sent",
+    created_at: "2026-11-12T12:00:00.000Z",
+    data: { email_id: "provider-test" },
+  });
+  assert.equal(s.outbox[0].status, "delivered");
+  applyResendWebhook(s, {
+    type: "email.bounced",
+    created_at: "2026-11-12T12:02:00.000Z",
+    data: { email_id: "provider-test" },
+  });
+  assert.equal(s.outbox[0].status, "bounced");
+  assert.equal(s.outbox[0].error, "El correo rebotó.");
 });
 
 test("oculta enlaces de acceso antiguos en el historial del personal y la clienta", () => {

@@ -18,6 +18,8 @@ El plan gratuito de Render bloquea SMTP en los puertos habituales. Se agregó Re
 - Guardarla **solo** como `RESEND_API_KEY` en los secretos del hosting, nunca en GitHub ni en el chat.
 - `MAIL_FROM=Club Morowa <onboarding@resend.dev>` sirve para pruebas al email propietario de la cuenta Resend.
 - Para enviar a otras personas, verificar un dominio propio y cambiar `MAIL_FROM` a una dirección de ese dominio.
+- En Resend, crear un webhook para `https://TU-DOMINIO/api/webhooks/resend` y suscribirlo a `email.sent`, `email.delivered`, `email.bounced` y `email.failed`. Guardar su secreto de firma como `RESEND_WEBHOOK_SECRET` en el hosting. Así la cola muestra el estado real de entrega y permite actuar ante rebotes; las firmas y su antigüedad se verifican antes de aceptar eventos.
+- Para producción, autenticar el dominio remitente con los registros SPF, DKIM y DMARC que indique Resend. Esto requiere acceso al DNS del dominio; no se puede completar desde el código.
 - La cuenta de Morowa debe tener un email real registrado. Las socias de ejemplo usan direcciones ficticias; no se envía correo a esas direcciones.
 
 Configurar `WEB_ORIGIN` con la URL pública HTTPS de la aplicación (sin barra final) si no se usa `RENDER_EXTERNAL_URL`; no usar `localhost` para enlaces enviados a clientas. Tras modificar las variables, reiniciar o volver a desplegar la API. Desactivar `MAIL_TEST_MODE` para enviar a las direcciones reales: si está activo, todos los correos se redirigen a `MAIL_TEST_RECIPIENT`. En modo demostración no se envían correos reales.
@@ -40,6 +42,7 @@ Conectar este repositorio a un Blueprint de Render. Revisar que `plan: free` sig
 | `BOOTSTRAP_ADMIN_PASSWORD` | Contraseña privada nueva, mínimo 16 caracteres |
 | `RESEND_API_KEY` | Clave del proveedor de correo |
 | `MAIL_FROM` | Remitente autorizado por Resend |
+| `RESEND_WEBHOOK_SECRET` | Secreto de firma del webhook de Resend |
 
 El primer arranque crea la administradora **solo si la base está vacía**. Quitar las variables `BOOTSTRAP_ADMIN_*` después de la inicialización. No usar la contraseña demo pública en el servidor de prueba. `SEED_DEMO_ON_EMPTY=true` permite precargar ejemplos con esa contraseña privada si se desea; por defecto está desactivado.
 

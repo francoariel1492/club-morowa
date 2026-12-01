@@ -1,5 +1,5 @@
 import nodemailer from "nodemailer";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { days, id } from "./domain";
 import type { Outbox, State } from "./domain";
 export function testMailRecipient(env: NodeJS.ProcessEnv = process.env) {
@@ -40,6 +40,80 @@ export function queueAccessEmail(
     attempts: 0,
     createdAt,
   });
+}
+export interface ResendWebhookEvent {
+  type: string;
+  created_at?: string;
+  data?: { email_id?: string; [key: string]: unknown };
+}
+export function verifyResendWebhook(
+  rawBody: Buffer,
+  headers: Record<string, string | undefined>,
+  secret: string,
+  now = Date.now(),
+): ResendWebhookEvent {
+  const id = headers["svix-id"],
+    timestamp = headers["svix-timestamp"],
+    signatures = headers["svix-signature"];
+  if (!id || !timestamp || !signatures || !secret.startsWith("whsec_"))
+    throw new Error("Firma de webhook incompleta.");
+  const seconds = Number(timestamp);
+  if (
+    !Number.isSafeInteger(seconds) ||
+    Math.abs(now - seconds * 1000) > 5 * 60 * 1000
+  )
+    throw new Error("La firma del webhook venció.");
+  const key = Buffer.from(secret.slice("whsec_".length), "base64");
+  if (!key.length) throw new Error("Secreto de webhook inválido.");
+  const expected = createHmac("sha256", key)
+    .update(`${id}.${timestamp}.`)
+    .update(rawBody)
+    .digest();
+  const valid = signatures.split(" ").some((signature) => {
+    const [version, value] = signature.split(",", 2);
+    if (version !== "v1" || !value) return false;
+    const supplied = Buffer.from(value, "base64");
+    return (
+      supplied.length === expected.length && timingSafeEqual(supplied, expected)
+    );
+  });
+  if (!valid) throw new Error("La firma del webhook no es válida.");
+  let event: ResendWebhookEvent;
+  try {
+    event = JSON.parse(rawBody.toString("utf8")) as ResendWebhookEvent;
+  } catch {
+    throw new Error("El contenido del webhook no es válido.");
+  }
+  if (!event.type) throw new Error("El webhook no indica el tipo de evento.");
+  return event;
+}
+export function applyResendWebhook(
+  s: State,
+  event: ResendWebhookEvent,
+): boolean {
+  const statuses: Record<string, Outbox["status"]> = {
+    "email.sent": "sent",
+    "email.delivered": "delivered",
+    "email.bounced": "bounced",
+    "email.failed": "failed",
+  };
+  const status = statuses[event.type],
+    emailId = event.data?.email_id;
+  if (!status || !emailId) return false;
+  const item = s.outbox.find((outbox) => outbox.providerId === emailId);
+  if (!item) return false;
+  const eventAt = event.created_at;
+  if (eventAt && item.providerStatusAt && eventAt <= item.providerStatusAt)
+    return true;
+  if (!eventAt && ["delivered", "bounced", "failed"].includes(item.status))
+    return true;
+  item.status = status;
+  item.providerStatusAt = eventAt;
+  if (status === "delivered") item.error = undefined;
+  if (status === "bounced") item.error = "El correo rebotó.";
+  if (status === "failed")
+    item.error = "El proveedor no pudo entregar el correo.";
+  return true;
 }
 export async function deliver(
   item: Outbox,
@@ -125,11 +199,18 @@ export async function processMailQueue(
     .slice(0, 10);
   for (const item of items) {
     try {
-      const token = item.text.match(/\/#activar\/([a-f0-9]{64})(?![a-f0-9])/i)?.[1];
+      const token = item.text.match(
+        /\/#activar\/([a-f0-9]{64})(?![a-f0-9])/i,
+      )?.[1];
       if (token) {
         const tokenHash = createHash("sha256").update(token).digest("hex");
         const user = s.users.find((u) => u.tokenHash === tokenHash);
-        if (!user || user.disabled || !user.tokenExpires || user.tokenExpires <= now) {
+        if (
+          !user ||
+          user.disabled ||
+          !user.tokenExpires ||
+          user.tokenExpires <= now
+        ) {
           item.attempts = 4;
           throw new Error(
             "El enlace de acceso venció o fue reemplazado. Solicitá uno nuevo.",

@@ -145,7 +145,7 @@ function actor(s: State, req: Request, allowSetup = false, allowLegal = false): 
     throw new HttpException("Iniciá sesión para continuar.", 401);
   if (u.mustChange && !allowSetup)
     throw new HttpException("Completá el primer ingreso.", 403);
-  const portal = u.role === "customer" || (session?.view === "portal" && !!u.customerId);
+  const portal = u.role === "customer" || (!!u.customerId && (u.teamDisabled || session?.view === "portal"));
   if (portal && !allowLegal) {
     const customer = s.customers.find((c) => c.id === u.customerId);
     if (!customer) throw new HttpException("Cuenta de clienta inexistente.", 403);
@@ -155,13 +155,13 @@ function actor(s: State, req: Request, allowSetup = false, allowLegal = false): 
   return { id: u.id, role: portal ? "customer" : u.role, customerId: u.customerId };
 }
 function sessionDetails(s: State, u: User, view: "portal" | "panel" = "panel") {
-  const portal = u.role === "customer" || (view === "portal" && !!u.customerId);
+  const portal = u.role === "customer" || (!!u.customerId && (u.teamDisabled || view === "portal"));
   const customer = portal
     ? s.customers.find((item) => item.id === u.customerId)
     : undefined;
   return {
     actor: { id: u.id, role: portal ? "customer" as const : u.role, customerId: u.customerId },
-    canSwitchView: u.role !== "customer" && !!u.customerId,
+    canSwitchView: u.role !== "customer" && !!u.customerId && !u.teamDisabled,
     mustChange: u.mustChange,
     legal: customer && needsLegalAcceptance(s, customer)
       ? {
@@ -295,7 +295,7 @@ class Api {
     return store.tx((s) => {
       const a = actor(s, req, false, true);
       const user = s.users.find((item) => item.id === a.id)!;
-      ensure(user.role !== "customer" && user.customerId, "Esta cuenta no tiene acceso al panel y al portal.");
+      ensure(user.role !== "customer" && user.customerId && !user.teamDisabled, "Esta cuenta no tiene acceso al panel y al portal.");
       ensure(body.view === "portal" || body.view === "panel", "Vista inválida.");
       const customer = s.customers.find((item) => item.id === user.customerId);
       ensure(customer && ["active", "blocked"].includes(customer.status), "La cuenta de clienta no está activa.");
@@ -479,7 +479,7 @@ class Api {
         now(),
       );
       for (const admin of s.users.filter(
-        (u) => u.role === "admin" && !u.disabled,
+        (u) => u.role === "admin" && !u.disabled && !u.teamDisabled,
       ))
         s.outbox.push({
           id: id(),
@@ -1089,12 +1089,13 @@ class Api {
       ensure(actor(s, req).role === "admin", "Solo administradora.");
       return s.users
         .filter((u) => u.role !== "customer")
-        .map(({ id, name, login, role, disabled, lastInvite }) => ({
+        .map(({ id, name, login, role, disabled, teamDisabled, lastInvite, customerId }) => ({
           id,
           name,
           login,
           role,
-          disabled,
+          disabled: !!disabled || !!teamDisabled,
+          linkedCustomer: !!customerId,
           lastInvite,
         }));
     });
@@ -1169,7 +1170,12 @@ class Api {
       }
       if (typeof b.disabled === "boolean") {
         ensure(u.id !== a.id, "No podés desactivar tu propio usuario.");
-        u.disabled = b.disabled;
+        if (u.customerId) {
+          u.teamDisabled = b.disabled;
+          u.disabled = false;
+        } else {
+          u.disabled = b.disabled;
+        }
       }
       ensure(
         b.password === undefined || u.login === "ventas",
@@ -1203,7 +1209,7 @@ class Api {
         a,
         "team.updated",
         u.id,
-        { role: u.role, disabled: u.disabled },
+        { role: u.role, disabled: !!u.disabled || !!u.teamDisabled },
         now(),
       );
       return { ok: true, linked, link: b.copyOnly ? link : undefined };

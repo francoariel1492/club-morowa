@@ -148,7 +148,10 @@ export function Team() {
             </option>
           </select>
           <button
-            onClick={() => void save({ id: u.id, disabled: !u.disabled })}
+            onClick={() => {
+              if (!u.disabled && u.linkedCustomer && !confirm("Se quitará el acceso al panel, pero conservará su portal de clienta. ¿Continuar?")) return;
+              void save({ id: u.id, disabled: !u.disabled });
+            }}
           >
             {u.disabled ? "Activar" : "Desactivar"}
           </button>

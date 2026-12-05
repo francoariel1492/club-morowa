@@ -174,6 +174,7 @@ export interface User {
   login: string;
   name?: string;
   disabled?: boolean;
+  teamDisabled?: boolean;
   passwordHash: string;
   role: Role;
   customerId?: string;

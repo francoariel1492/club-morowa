@@ -111,7 +111,8 @@ test("compra posterior respeta consentimiento, frecuencia, límite y reanudació
   );
   assert.equal(portal.messages[0].automationName, undefined);
   assert.deepEqual(portal.automations, []);
-  assert.match(restored.messages[0].body, /respondé BAJA/);
+  assert.doesNotMatch(restored.messages[0].body, /respondé BAJA/);
+  assert.match(restored.outbox.find((item) => item.templateKey === `custom:${rule.id}`)!.text, /respondé BAJA/);
   processAutomations(restored, days(now, 3));
   assert.equal(restored.messages.length, 1);
   purchase(

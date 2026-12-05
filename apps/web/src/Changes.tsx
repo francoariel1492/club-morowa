@@ -1,5 +1,6 @@
 import React, { useState, useEffect, FormEvent } from "react";
 import { api, View, cash, date, argentinaDateInput, labels } from "./api";
+import { MessageEditor } from "./MessageEditor";
 import {
   defaultPointOfSale,
   purchaseTotals,
@@ -132,7 +133,7 @@ export function Team() {
           <span>
             {u.name || u.login}
             <small>
-              {u.login} · {u.disabled ? "Desactivado" : labels[u.role]}
+              {u.login} · {u.disabled ? "Desactivado" : u.mustChange ? `Invitación ${u.lastInvite ? `enviada el ${date(u.lastInvite)}` : "pendiente"}` : "Activo"} · Último ingreso: {u.lastLogin ? new Date(u.lastLogin).toLocaleString("es-AR", { timeZone: "America/Argentina/Mendoza" }) : "—"}
             </small>
           </span>
           <select
@@ -822,7 +823,8 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
         return empty;
       }
     }),
-    [open, setOpen] = useState(false);
+    [open, setOpen] = useState(false),
+    [testNotice, setTestNotice] = useState("");
   useEffect(() => {
     localStorage.setItem("morowa-campaign-draft", JSON.stringify(draft));
   }, [draft]);
@@ -1058,29 +1060,21 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
                   <input type="time" required value={draft.reminderTime || "09:00"} onChange={(e) => set("reminderTime", e.target.value)} />
                 </label>
               )}
-              <label className="field">
-                Mensaje
-                <textarea
-                  required
-                  rows={5}
-                  value={draft.body}
-                  onChange={(e) => set("body", e.target.value)}
-                />
-              </label>
-              <p>
-                Variables: {"{nombre}, {desde}, {hasta}"}. Máximo 4 promociones
-                por clienta al mes.
-              </p>
-              <details>
-                <summary>Vista previa</summary>
-                <p>
-                  {draft.body
-                    .replaceAll("{nombre}", "Ana")
-                    .replaceAll("{desde}", draft.from)
-                    .replaceAll("{hasta}", draft.to)}{" "}
-                  Si no querés recibir promociones, desactivalas en Mi perfil.
-                </p>
-              </details>
+              <MessageEditor title={draft.name} body={draft.body} required onBodyChange={(value) => set("body", value)}
+                examples={{ desde: draft.from || "01/12/2026", hasta: draft.to || "31/12/2026" }}
+                variables={[{ key: "nombre", label: "Nombre" }, { key: "desde", label: "Desde" }, { key: "hasta", label: "Hasta" }]} />
+              <p>Máximo 4 promociones por clienta al mes.</p>
+              {admin && <button type="button" onClick={async () => {
+                try {
+                  const result = await api<{ message: string }>("templates/test", {
+                    key: "campaign", draft: { title: draft.name, body: draft.body.replaceAll("{desde}", draft.from).replaceAll("{hasta}", draft.to) },
+                  });
+                  setTestNotice(result.message);
+                } catch (e) {
+                  setTestNotice((e as Error).message);
+                }
+              }}>Enviarme una prueba</button>}
+              {testNotice && <p className="note" role="status">{testNotice}</p>}
               <button className="primary">Guardar campaña</button>
             </form>
           </section>
@@ -1226,14 +1220,8 @@ export function MessageComposer({
           {audienceError}
         </p>
       )}
-      <label className="field">
-        Mensaje
-        <textarea
-          required
-          value={d.body}
-          onChange={(e) => setD({ ...d, body: e.target.value })}
-        />
-      </label>
+      <MessageEditor title={d.title} body={d.body} required onBodyChange={(value) => setD({ ...d, body: value })}
+        variables={[{ key: "nombre", label: "Nombre" }]} />
       <label className="field">
         Programar (opcional, 09:00 de Argentina)
         <input
@@ -1242,13 +1230,6 @@ export function MessageComposer({
           onChange={(e) => setD({ ...d, sendAt: e.target.value })}
         />
       </label>
-      <details>
-        <summary>Vista previa</summary>
-        <h3>{d.title}</h3>
-        <p>
-          {d.body} Si no querés recibir promociones, desactivalas en Mi perfil.
-        </p>
-      </details>
       <button
         className="primary"
         disabled={!audience || (!audience.count && !d.sendAt)}

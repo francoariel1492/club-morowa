@@ -35,7 +35,8 @@ import { messageHistory, MessageHistoryItem } from "./message-history";
 import { CustomAutomations } from "./CustomAutomations";
 import { History } from "./History";
 import type { Config, Customer } from "../../api/src/domain";
-import { footer, promotionalTemplate } from "../../api/src/message-text";
+import { promotionalTemplate } from "../../api/src/message-text";
+import { MessageEditor } from "./MessageEditor";
 import {
   defaultPointOfSale,
   purchaseTotals,
@@ -749,7 +750,7 @@ function App() {
         session.actor.role === "customer" ? (
           <Portal data={data} cmd={cmd} logout={logout} backToPanel={session.canSwitchView ? () => switchView("panel") : undefined} />
         ) : (
-          <Panel data={data} cmd={cmd} refresh={load} logout={logout} openPortal={session.canSwitchView ? () => switchView("portal") : undefined} />
+          <Panel data={data} cmd={cmd} refresh={load} logout={logout} openPortal={session.canSwitchView || ["active", "blocked"].includes(data.currentUser?.customerStatus || "") ? () => switchView("portal") : undefined} />
         )
       ) : (
         <div className="loading">
@@ -1720,6 +1721,55 @@ function VoucherCatalog({
     </>
   );
 }
+function TeamClubRegistration({ close, refresh }: { close: () => void; refresh: () => Promise<void> }) {
+  const [legal, setLegal] = useState<{ terms: string; privacy: string; termsVersion?: string; privacyVersion?: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api<typeof legal>("public-config").then(setLegal).catch((e) => setError((e as Error).message));
+  }, []);
+  return <Modal title="Sumarme al Club" close={close}>
+    <p>Tu solicitud será revisada por administración. Usarás el mismo email y contraseña del equipo.</p>
+    <form onSubmit={async (e) => {
+      e.preventDefault();
+      if (!legal) return;
+      const fields = Object.fromEntries(new FormData(e.currentTarget));
+      setBusy(true);
+      setError("");
+      try {
+        await api("team/register-club", {
+          ...fields, accepted: fields.accepted === "on",
+          emailConsent: fields.emailConsent === "on", whatsappConsent: fields.whatsappConsent === "on",
+          termsVersion: legal.termsVersion || "prueba-2026-11-15",
+          privacyVersion: legal.privacyVersion || "prueba-2026-11-15",
+        });
+        await refresh();
+        close();
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    }}>
+      <div className="form-grid">
+        <Field label="Nombre"><input name="firstName" required /></Field>
+        <Field label="Apellido"><input name="lastName" required /></Field>
+        <Field label="Código de área (+54 9)"><input name="area" inputMode="numeric" required /></Field>
+        <Field label="Celular (sin 0 ni 15)"><input name="phone" type="tel" required /></Field>
+        <Field label="Cumpleaños (DD/MM)"><input name="birthday" placeholder="DD/MM" required /></Field>
+      </div>
+      {legal && <>
+        <details><summary>Bases del Club</summary><p className="pre">{legal.terms}</p></details>
+        <details><summary>Política de privacidad</summary><p className="pre">{legal.privacy}</p></details>
+        <label className="check"><input name="accepted" type="checkbox" required /> Acepto las bases y la política de privacidad.</label>
+        <label className="check"><input name="emailConsent" type="checkbox" /> Quiero recibir promociones por email.</label>
+        <label className="check"><input name="whatsappConsent" type="checkbox" /> Quiero recibir promociones por WhatsApp.</label>
+      </>}
+      {error && <p className="note bad" role="alert">{error}</p>}
+      <button className="primary" disabled={!legal || busy}>{busy ? "Enviando…" : "Enviar solicitud"}</button>
+    </form>
+  </Modal>;
+}
 function Panel({
   data,
   cmd,
@@ -1740,7 +1790,8 @@ function Panel({
     [redeemId, setRedeemId] = useState(""),
     [configDirty, setConfigDirty] = useState(false),
     [configTarget, setConfigTarget] = useState(""),
-    [reportType, setReportType] = useState("summary");
+    [reportType, setReportType] = useState("summary"),
+    [registerClub, setRegisterClub] = useState(false);
   const admin = data.actor.role === "admin";
   const pendingCount =
     data.customers.filter((c) => c.stale).length +
@@ -1840,6 +1891,9 @@ function Panel({
               {openPortal && <button type="button" onClick={() => {
                 if (!configDirty || confirm("Hay cambios sin guardar. ¿Ir al portal?")) void openPortal();
               }}>Mi cuenta del Club</button>}
+              {!data.actor.customerId && data.currentUser?.email !== "ventas" && <button type="button" onClick={() => setRegisterClub(true)}>Sumarme al Club</button>}
+              {data.currentUser?.customerStatus === "approval" && <small>Solicitud al Club en revisión</small>}
+              {data.currentUser?.customerStatus === "rejected" && <small>Solicitud al Club rechazada</small>}
             </div>
             <button
               className="icon"
@@ -1917,6 +1971,7 @@ function Panel({
           </main>
         </div>
       </div>
+      {registerClub && <TeamClubRegistration close={() => setRegisterClub(false)} refresh={refresh} />}
       {selected && (
         <CustomerDetail
           data={data}
@@ -2252,7 +2307,7 @@ function Pending({
             return (
               <article
                 key={i.id}
-                className={"pending-item " + (age(i.at) > 7 ? "old" : "")}
+                className={"pending-item " + ((i.voucherId ? age(i.at) >= (data.config.teamUrgentDays ?? 7) : age(i.at) > 7) ? "old" : "")}
               >
                 <div className={"round-icon " + i.type}>
                   {i.type === "voucher" ? (
@@ -2269,7 +2324,7 @@ function Pending({
                     <span className="tiny-label">{i.title}</span>
                   </div>
                   <p>{i.detail}</p>
-                  <small className={age(i.at) > 7 ? "red" : "muted"}>
+                  <small className={(i.voucherId ? age(i.at) >= (data.config.teamUrgentDays ?? 7) : age(i.at) > 7) ? "red" : "muted"}>
                     {`Hace ${age(i.at)} días`}
                   </small>
                 </div>
@@ -4753,6 +4808,9 @@ function Configuration({
     [tab, setTab] = useState(initialTarget ? "vouchers" : "points"),
     [selectedTemplate, setSelectedTemplate] = useState(""),
     [customEditing, setCustomEditing] = useState(false),
+    [audience, setAudience] = useState<{ key: string; count: number } | null>(null),
+    [newPdv, setNewPdv] = useState(""),
+    [legalHistory, setLegalHistory] = useState<{ title: string; entries: { at: string; detail: { previous: { version: string; text: string }; current: { version: string; text: string } } }[] } | null>(null),
     [notice, setNotice] = useState("");
   const dirty = JSON.stringify(cfg) !== JSON.stringify(data.config);
   useEffect(() => {
@@ -4771,8 +4829,10 @@ function Configuration({
     setCustomEditing(false);
     return true;
   };
-  const update = (key: keyof Config, value: any) =>
+  const update = (key: keyof Config, value: any) => {
+    setAudience(null);
     setCfg((c) => ({ ...c, [key]: value }));
+  };
   const templateNames: Record<string, string> = {
     invite: "Invitación",
     welcome: "Bienvenida",
@@ -4821,18 +4881,16 @@ function Configuration({
     ...data.messages.filter((message) => message.templateKey === key).map((message) => message.createdAt),
     ...data.outbox.filter((email) => email.templateKey === key && !email.messageId).map((email) => email.createdAt),
   ].sort();
-  const sampleTemplate = (text: string) => text
-    .replaceAll("{nombre}", "Ana")
-    .replaceAll("{monto}", "$5.000")
-    .replaceAll("{regalo}", "$5.000")
-    .replaceAll("{minima}", "$50.000")
-    .replaceAll("{dias}", "30")
-    .replaceAll("{fecha}", "31/12/2026")
-    .replaceAll("{puntos}", "200")
-    .replaceAll("{codigo}", "MOR-EJEMPLO")
-    .replaceAll("{ticket}", "0001-12345678")
-    .replaceAll("{motivo}", "Motivo de ejemplo")
-    .replaceAll("{link}", "[enlace de ejemplo]");
+  const showLegalHistory = async (field: "terms" | "privacy" | "conditions", title: string) => {
+    try {
+      const entries = await api<NonNullable<typeof legalHistory>["entries"]>("legal/history?field=" + field);
+      setLegalHistory({ title, entries });
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+  };
+  const legalVersion = (value?: string) =>
+    !value || value.startsWith("prueba-") ? "Versión de prueba" : `Actualizado el ${date(value)}`;
   return (
     <>
       <form
@@ -4886,6 +4944,9 @@ function Configuration({
                 }
               />
             </Field>
+            <Field label="Compra sin cargar: urgente después de (días)">
+              <input type="number" min="1" max="9999" value={cfg.teamUrgentDays ?? 7} onChange={(e) => update("teamUrgentDays", Number(e.target.value))} />
+            </Field>
             <div className="three-col">
               {(
                 [
@@ -4923,19 +4984,36 @@ function Configuration({
                   <option value="up">Hacia arriba</option>
                 </select>
               </Field>
-              <Field label="Puntos de venta (separados por coma)">
-                <input
-                  value={cfg.pdv.join(",")}
-                  onChange={(e) => {
-                    const pdv = e.target.value.split(",").map((s) => s.trim());
-                    setCfg((current) => ({
-                      ...current,
-                      pdv,
-                      defaultPdv: defaultPointOfSale(pdv, current.defaultPdv),
-                    }));
-                  }}
-                />
-              </Field>
+              <div className="field">
+                <span>Puntos de venta de Ninox</span>
+                <div className="row">
+                  {cfg.pdv.map((pdv) => <span key={pdv} className="pill">
+                    {pdv}{defaultPointOfSale(cfg.pdv, cfg.defaultPdv) === pdv ? " ★" : ""}
+                    {" "}<button type="button" aria-label={`Quitar punto de venta ${pdv}`} disabled={cfg.pdv.length === 1} onClick={() => {
+                      const remaining = cfg.pdv.filter((item) => item !== pdv);
+                      setAudience(null);
+                      setCfg((current) => ({ ...current, pdv: remaining, defaultPdv: defaultPointOfSale(remaining, current.defaultPdv) }));
+                    }}>×</button>
+                  </span>)}
+                </div>
+                <div className="row">
+                  <input aria-label="Nuevo punto de venta" inputMode="numeric" maxLength={4} value={newPdv} onChange={(e) => setNewPdv(e.target.value)} />
+                  <button type="button" onClick={() => {
+                    if (!/^\d{4}$/.test(newPdv)) {
+                      setNotice("El punto de venta debe tener cuatro dígitos.");
+                      return;
+                    }
+                    if (cfg.pdv.includes(newPdv)) {
+                      setNotice("Ese punto de venta ya está en la lista.");
+                      return;
+                    }
+                    update("pdv", [...cfg.pdv, newPdv]);
+                    setNewPdv("");
+                    setNotice("");
+                  }}>+ Agregar</button>
+                </div>
+                <small>★ indica el predeterminado al cargar un ticket.</small>
+              </div>
               <Field label="Punto de venta predeterminado">
                 <select
                   value={defaultPointOfSale(cfg.pdv, cfg.defaultPdv)}
@@ -5244,6 +5322,7 @@ function Configuration({
                 onChange={(e) => update("privacy", e.target.value)}
               />
             </Field>
+            <p>{legalVersion(cfg.privacyVersion)} · <button type="button" onClick={() => void showLegalHistory("privacy", "Política de privacidad")}>Ver historial</button></p>
             <Field label="Condiciones del canje ({min}, {dias}, {bmin})">
               <textarea
                 value={cfg.conditions}
@@ -5251,6 +5330,7 @@ function Configuration({
                 rows={5}
               />
             </Field>
+            <p>{legalVersion(cfg.conditionsVersion)} · <button type="button" onClick={() => void showLegalHistory("conditions", "Condiciones del canje")}>Ver historial</button></p>
             <Field label="Bases y condiciones">
               <textarea
                 value={cfg.terms}
@@ -5258,6 +5338,15 @@ function Configuration({
                 rows={6}
               />
             </Field>
+            <p>{legalVersion(cfg.termsVersion)} · <button type="button" onClick={() => void showLegalHistory("terms", "Bases del Club")}>Ver historial</button></p>
+            <details>
+              <summary>Vista previa como la ve la clienta</summary>
+              <h3>Bases del Club</h3><p className="pre">{cfg.terms}</p>
+              <h3>Política de privacidad</h3><p className="pre">{cfg.privacy}</p>
+              <h3>Condiciones del canje (ejemplo)</h3>
+              <p className="pre">{cfg.conditions.replaceAll("{min}", cash(cfg.catalog[0]?.min ?? 0)).replaceAll("{dias}", String(cfg.requestDays)).replaceAll("{bmin}", cash(cfg.catalog[0]?.min ?? 0))}</p>
+            </details>
+            <button type="submit" disabled={!dirty}>Publicar nueva versión</button>
           </section>
         )}
         {tab === "messages" && (
@@ -5291,6 +5380,18 @@ function Configuration({
                 <p>
                   Cuándo se envía: {templateWhen(k)}.
                 </p>
+                {["expiry", "voucherExpiry", "birthday"].includes(k) && <>
+                  <button type="button" onClick={async () => {
+                    try {
+                      const result = await api<{ count: number }>("templates/audience", { key: k, config: cfg });
+                      setAudience({ key: k, count: result.count });
+                    } catch (e) {
+                      setAudience(null);
+                      setNotice((e as Error).message);
+                    }
+                  }}>Calcular destinatarias ahora</button>
+                  {audience?.key === k && <p>Al calcular, les habría llegado a {audience.count} clientas. El resultado puede cambiar con los datos y la hora.</p>}
+                </>}
                 {k === "invite" && (
                   <>
                     <Field label="Espera entre invitaciones (días)">
@@ -5358,45 +5459,22 @@ function Configuration({
                     <option value="email">Email</option>
                   </select>
                 </Field>}
-                <div className="row">
-                  {Object.entries({
-                    "{nombre}": "Nombre",
-                    "{monto}": "Monto",
-                    "{regalo}": "Regalo",
-                    "{minima}": "Compra mínima",
-                    "{dias}": "Días",
-                    "{fecha}": "Fecha",
-                    "{puntos}": "Puntos",
-                    "{codigo}": "Código",
-                    "{ticket}": "Ticket",
-                    "{motivo}": "Motivo",
-                    "{link}": "Enlace",
-                  }).filter(([variable]) => (templateVariables[k] || []).includes(variable.slice(1, -1))).map(([v, label]) => (
-                    <button
-                      type="button"
-                      key={v}
-                      onClick={() =>
-                        update("templates", {
-                          ...cfg.templates,
-                          [k]: { ...t, body: t.body.replace(footer, "") + " " + v },
-                        })
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <details open>
-                  <summary>Así lo ve la clienta (datos de ejemplo)</summary>
-                  <strong>Email · Asunto: {sampleTemplate(t.title)}</strong>
-                  <p>{sampleTemplate(t.body.replace(footer, ""))}{promotionalTemplate(k) && footer}</p>
-                  {!accessTemplate(k) && <>
-                    <strong>Portal · {sampleTemplate(t.title)}</strong>
-                    <p>{sampleTemplate(t.body.replace(footer, ""))}</p>
-                  </>}
-                </details>
+                <MessageEditor title={t.title} body={t.body}
+                  channel={accessTemplate(k) ? "email" : t.channel || "both"} promotional={promotionalTemplate(k)}
+                  onTitleChange={(title) => update("templates", { ...cfg.templates, [k]: { ...t, title } })}
+                  onBodyChange={(body) => update("templates", { ...cfg.templates, [k]: { ...t, body } })}
+                  variables={Object.entries({
+                    nombre: "Nombre", monto: "Monto", regalo: "Regalo", minima: "Compra mínima",
+                    dias: "Días", fecha: "Fecha", puntos: "Puntos", codigo: "Código",
+                    ticket: "Ticket", motivo: "Motivo", link: "Enlace",
+                  }).filter(([key]) => (templateVariables[k] || []).includes(key)).map(([key, label]) => ({ key, label }))} />
                 <p>
                   {templateEvents(k).length} mensajes registrados · Último: {date(templateEvents(k).at(-1))}
+                </p>
+                <p>
+                  Emails enviados o entregados: {data.outbox.filter((item) => item.templateKey === k && ["sent", "delivered", "bounced"].includes(item.status)).length}
+                  {" · "}Mensajes de portal leídos: {data.messages.filter((item) => item.templateKey === k && item.readAt).length} de {data.messages.filter((item) => item.templateKey === k).length}
+                  {" · "}Aperturas de email: no disponibles.
                 </p>
                 <button
                   type="button"
@@ -5449,30 +5527,6 @@ function Configuration({
                   >
                     Mensaje habilitado
                   </CheckBox>
-                  <Field label="Título">
-                    <input
-                      value={t.title}
-                      onChange={(e) =>
-                        update("templates", {
-                          ...cfg.templates,
-                          [k]: { ...t, title: e.target.value },
-                        })
-                      }
-                    />
-                  </Field>
-                  <Field label="Texto">
-                    <textarea
-                      rows={4}
-                      value={t.body.replace(footer, "")}
-                      onChange={(e) =>
-                        update("templates", {
-                          ...cfg.templates,
-                          [k]: { ...t, body: e.target.value },
-                        })
-                      }
-                    />
-                  </Field>
-                  {promotionalTemplate(k) && <small>La leyenda para darse de baja se agrega automáticamente al email.</small>}
                 </div>
               </div>
             ))}
@@ -5488,6 +5542,14 @@ function Configuration({
           Guardar configuración
         </button>
       </form>
+      {legalHistory && <Modal title={`Historial · ${legalHistory.title}`} close={() => setLegalHistory(null)}>
+        {!legalHistory.entries.length && <p>No hay cambios registrados desde que se habilitó el historial.</p>}
+        {legalHistory.entries.map((entry, index) => <section key={`${entry.at}-${index}`}>
+          <strong>Actualizado el {date(entry.at)}</strong>
+          <details><summary>Versión anterior · {legalVersion(entry.detail.previous.version)}</summary><p className="pre">{entry.detail.previous.text}</p></details>
+          <details><summary>Versión publicada · {legalVersion(entry.detail.current.version)}</summary><p className="pre">{entry.detail.current.text}</p></details>
+        </section>)}
+      </Modal>}
     </>
   );
 }

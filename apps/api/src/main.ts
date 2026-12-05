@@ -161,7 +161,8 @@ function sessionDetails(s: State, u: User, view: "portal" | "panel" = "panel") {
     : undefined;
   return {
     actor: { id: u.id, role: portal ? "customer" as const : u.role, customerId: u.customerId },
-    canSwitchView: u.role !== "customer" && !!u.customerId && !u.teamDisabled,
+    canSwitchView: u.role !== "customer" && !!u.customerId && !u.teamDisabled &&
+      s.customers.some((item) => item.id === u.customerId && ["active", "blocked"].includes(item.status)),
     mustChange: u.mustChange,
     legal: customer && needsLegalAcceptance(s, customer)
       ? {
@@ -339,17 +340,19 @@ class Api {
         }
         return failure;
       }
-      if (c?.status === "approval")
+      const customerOnly = u.role === "customer" || u.teamDisabled;
+      if (customerOnly && c?.status === "approval")
         return {
           error: "Tu solicitud está en revisión, te avisamos por mail.",
         };
-      if (c?.status === "rejected") return failure;
-      if (c?.status === "pending" || u.mustChange)
+      if (customerOnly && c?.status === "rejected") return failure;
+      if ((customerOnly && c?.status === "pending") || u.mustChange)
         return {
           error:
             "Activá tu cuenta desde el enlace de invitación. Podés solicitarlo en Olvidé mi contraseña.",
         };
       u.failures = 0;
+      u.lastLogin = now();
       const raw = randomBytes(32).toString("hex");
       s.sessions.push({
         id: digest(raw),
@@ -400,6 +403,15 @@ class Api {
       audit(s, a, "terms.accepted", customer.id, currentLegalVersion(s), now());
       const user = s.users.find((item) => item.id === a.id)!;
       return sessionDetails(s, user, "portal");
+    });
+  }
+  @Get("legal/history") legalHistory(@Query("field") field: string, @Req() req: Request) {
+    return store.tx((s) => {
+      ensure(actor(s, req).role === "admin", "Solo administradora.");
+      ensure(["terms", "privacy", "conditions"].includes(field), "Texto inválido.");
+      return s.audit.filter((entry) => entry.action === "legal.updated" && entry.target === field)
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .map(({ at, actorId, detail }) => ({ at, actorId, detail }));
     });
   }
   @Get("public-config") publicConfig() {
@@ -495,6 +507,41 @@ class Api {
         message:
           "¡Gracias por sumarte! Revisamos tu solicitud y te avisamos por mail. Si no lo ves, revisá spam o promociones.",
       };
+    });
+  }
+  @Post("team/register-club") registerTeamCustomer(@Body() b: any, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req);
+      ensure(a.role === "admin" || a.role === "seller", "Solo integrantes del equipo.");
+      const u = s.users.find((item) => item.id === a.id)!;
+      ensure(!u.customerId && u.login !== "ventas", "Esta cuenta ya tiene una solicitud o no usa un email personal.");
+      ensure(!customerForEmail(s, u.login), "Ya existe una clienta con este email; contactá a administración.");
+      ensure(
+        s.users.filter((item) => item.login.toLowerCase() === u.login.toLowerCase()).length === 1,
+        "El email está duplicado; contactá a administración.",
+      );
+      const firstName = personName(b.firstName), lastName = personName(b.lastName);
+      ensure(firstName.length >= 2 && lastName.length >= 2, "Completá nombre y apellido.");
+      const version = currentLegalVersion(s);
+      ensure(b.termsVersion === version.termsVersion && b.privacyVersion === version.privacyVersion,
+        "Los textos cambiaron. Revisá las versiones actuales antes de aceptar.");
+      const c = newCustomer(s, {
+        firstName, lastName, name: `${lastName}, ${firstName}`, email: u.login,
+        phone: argentinaPhone(b.area, b.phone), birthday: birthdayInput(b.birthday),
+      }, now(), "approval", u.id);
+      acceptTerms(s, c, b, now());
+      u.customerId = c.id;
+      audit(s, a, "registration.requested", c.id, currentLegalVersion(s), now());
+      notify(s, c, "Recibimos tu solicitud al Club Morowa",
+        `Hola ${c.firstName}, recibimos tu solicitud. El equipo la revisará y te avisaremos por email cuando esté aprobada.`,
+        "service", now());
+      for (const admin of s.users.filter((item) => item.role === "admin" && !item.disabled && !item.teamDisabled))
+        s.outbox.push({
+          id: id(), to: admin.login, subject: "Nueva solicitud de registro",
+          text: `${c.name} solicitó ingresar al Club. Revisala en Pendientes.`,
+          status: "pending", attempts: 0, createdAt: now(),
+        });
+      return { ok: true, message: "Solicitud enviada. Administración debe aprobarla." };
     });
   }
   @Post("recover") recover(@Body() b: any, @Req() req: Request) {
@@ -613,6 +660,7 @@ class Api {
         currentUser: {
           name: s.users.find((u) => u.id === a.id)?.name,
           email: s.users.find((u) => u.id === a.id)!.login,
+          customerStatus: s.customers.find((c) => c.id === a.customerId)?.status,
         },
         mailReady: a.role === "admin" ? mailConfigured() : undefined,
         mailTestRecipient: a.role === "admin" ? testMailRecipient() : undefined,
@@ -991,13 +1039,33 @@ class Api {
       return { count: sent };
     });
   }
+  @Post("templates/audience") templateAudience(@Body() b: any, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req);
+      ensure(a.role === "admin", "Solo administradora.");
+      ensure(["expiry", "voucherExpiry", "birthday"].includes(b.key), "Este mensaje no tiene destinatarias programadas.");
+      const preview = structuredClone(s);
+      execute(preview, a, "config.save", b.config, now());
+      for (const [key, template] of Object.entries(preview.config.templates))
+        if (key !== b.key) template.enabled = false;
+      preview.campaigns = [];
+      preview.automations = [];
+      const messages = preview.messages.length, outbox = preview.outbox.length;
+      daily(preview, now());
+      const recipients = new Set([
+        ...preview.messages.slice(messages).filter((item) => item.templateKey === b.key).map((item) => item.customerId),
+        ...preview.outbox.slice(outbox).filter((item) => item.templateKey === b.key && item.customerId).map((item) => item.customerId!),
+      ]);
+      return { count: recipients.size };
+    });
+  }
   @Post("templates/test") testTemplate(@Body() b: any, @Req() req: Request) {
     return store.tx((s) => {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
       const u = s.users.find((u) => u.id === a.id)!;
       const saved = s.config.templates[b.key];
-      ensure(saved, "Plantilla inexistente.");
+      ensure(saved || b.key === "campaign", "Plantilla inexistente.");
       const t = b.draft === undefined ? saved : b.draft;
       ensure(
         t &&
@@ -1089,7 +1157,7 @@ class Api {
       ensure(actor(s, req).role === "admin", "Solo administradora.");
       return s.users
         .filter((u) => u.role !== "customer")
-        .map(({ id, name, login, role, disabled, teamDisabled, lastInvite, customerId }) => ({
+        .map(({ id, name, login, role, disabled, teamDisabled, lastInvite, lastLogin, mustChange, customerId }) => ({
           id,
           name,
           login,
@@ -1097,6 +1165,8 @@ class Api {
           disabled: !!disabled || !!teamDisabled,
           linkedCustomer: !!customerId,
           lastInvite,
+          lastLogin,
+          mustChange,
         }));
     });
   }

@@ -67,6 +67,24 @@ test("una nueva versión legal exige aceptación sin alterar las preferencias pr
   assert.equal(c.whatsappConsent, false);
   assert.equal(c.acceptedAt, days(now, 2));
 });
+test("los textos guardan su versión anterior y no cambian de versión si no se editan", () => {
+  const { s } = fixture();
+  const original = s.config.terms;
+  const next = structuredClone(s.config);
+  next.terms = "Bases nuevas de prueba";
+  execute(s, admin, "config.save", next, days(now, 1));
+  assert.equal(s.config.termsVersion, days(now, 1));
+  const event = s.audit.find((item) => item.action === "legal.updated" && item.target === "terms");
+  assert.deepEqual(event?.detail, {
+    previous: { version: "prueba-2026-11-15", text: original },
+    current: { version: days(now, 1), text: next.terms },
+  });
+  const same = structuredClone(s.config);
+  same.termsVersion = "no-autorizada";
+  execute(s, admin, "config.save", same, days(now, 2));
+  assert.equal(s.config.termsVersion, days(now, 1));
+  assert.equal(s.audit.filter((item) => item.action === "legal.updated").length, 1);
+});
 test("una vendedora vinculada no registra sus propias compras ni canjes", () => {
   const { s, c } = fixture();
   const linkedSeller = { ...seller, customerId: c.id };

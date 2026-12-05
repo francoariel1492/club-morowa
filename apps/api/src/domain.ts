@@ -180,6 +180,7 @@ export interface User {
   customerId?: string;
   mustChange: boolean;
   createdAt: string;
+  lastLogin?: string;
   failures: number;
   lockedUntil?: string;
   tokenHash?: string;
@@ -209,6 +210,7 @@ export interface Config {
   privacy?: string;
   termsVersion?: string;
   privacyVersion?: string;
+  conditionsVersion?: string;
   dailyVoucherLimit?: number;
   voucherWarnDays?: number;
   secondExpiryReminder?: boolean;
@@ -225,6 +227,7 @@ export interface Config {
   requestDays: number;
   annulDays: number;
   staleDays: number;
+  teamUrgentDays?: number;
   reinviteDays: number;
   dailyInviteLimit?: number;
   catalog: { amount: number; points: number; min: number; days?: number; enabled?: boolean; removed?: boolean }[];
@@ -1084,12 +1087,12 @@ export function daily(s: State, now: string) {
             s,
             c,
             campaign.name,
-            body + footer,
+            body.replace(footer, ""),
             campaign.manual ? "notice" : "campaign",
             now,
             true,
             campaign.manual ? "manual" : "campaign",
-            { actorId: campaign.actorId },
+            { actorId: campaign.actorId, emailBody: body.replace(footer, "") + footer },
           );
           recipients.add(c.id);
         }
@@ -1147,6 +1150,7 @@ export function newCustomer(
   input: any,
   now: string,
   status: Customer["status"] = "pending",
+  existingUserId?: string,
 ) {
   const dni = digits(input.dni);
   ensure(
@@ -1168,7 +1172,7 @@ export function newCustomer(
   ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "Ingresá un email válido.");
   ensure(
     !s.customers.some((c) => c.email.toLowerCase() === email) &&
-      !s.users.some((u) => u.login.toLowerCase() === email),
+      !s.users.some((u) => u.login.toLowerCase() === email && u.id !== existingUserId),
     "El email ya existe en el Club.",
   );
   const birthday = String(input.birthday || "");
@@ -1603,12 +1607,12 @@ export function execute(
           s,
           recipient,
           input.title,
-          input.body,
+          String(input.body).replace(footer, ""),
           "notice",
           now,
           input.email === true,
           "manual",
-          { actorId: a.id },
+          { actorId: a.id, emailBody: String(input.body).replace(footer, "") + footer },
         );
       break;
     case "campaign.save": {
@@ -1739,7 +1743,8 @@ export function execute(
       ensure(
         Array.isArray(cfg.pdv) &&
           cfg.pdv.length > 0 &&
-          cfg.pdv.every((x) => /^\d{4}$/.test(x)),
+          cfg.pdv.every((x) => /^\d{4}$/.test(x)) &&
+          new Set(cfg.pdv).size === cfg.pdv.length,
         "Puntos de venta inválidos.",
       );
       ensure(
@@ -1795,6 +1800,10 @@ export function execute(
         Number.isInteger(cfg.dailyVoucherLimit ?? 1) &&
           (cfg.dailyVoucherLimit ?? 1) > 0,
         "Límite diario inválido.",
+      );
+      ensure(
+        Number.isInteger(cfg.teamUrgentDays ?? 7) && (cfg.teamUrgentDays ?? 7) > 0 && (cfg.teamUrgentDays ?? 7) < 10000,
+        "El plazo de compras pendientes es inválido.",
       );
       for (const [label, value] of [
         ["Horario de puntos", cfg.expiryTime],
@@ -1872,8 +1881,22 @@ export function execute(
           /^\d{10,15}$/.test(cfg.shopWhatsapp),
         "Ingresá el WhatsApp del local con código de país y solo números.",
       );
-      if (cfg.terms !== s.config.terms) cfg.termsVersion = now;
-      if (cfg.privacy !== s.config.privacy) cfg.privacyVersion = now;
+      for (const [field, versionKey] of [
+        ["terms", "termsVersion"],
+        ["privacy", "privacyVersion"],
+        ["conditions", "conditionsVersion"],
+      ] as const) {
+        const previousVersion = s.config[versionKey] || "prueba-2026-11-15";
+        if (cfg[field] !== s.config[field]) {
+          cfg[versionKey] = now;
+          audit(s, a, "legal.updated", field, {
+            previous: { version: previousVersion, text: s.config[field] || "" },
+            current: { version: now, text: cfg[field] || "" },
+          }, now);
+        } else {
+          cfg[versionKey] = previousVersion;
+        }
+      }
       s.config = structuredClone(cfg);
       break;
     }
@@ -1964,6 +1987,7 @@ export function publicView(s: State, a: Actor, now: string) {
       : {
           pdv: s.config.pdv,
           defaultPdv: s.config.defaultPdv,
+          teamUrgentDays: s.config.teamUrgentDays,
           catalog: s.config.catalog,
           conditions: s.config.conditions,
           terms: s.config.terms,

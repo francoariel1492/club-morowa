@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, date, View } from "./api";
+import { MessageEditor } from "./MessageEditor";
 import type { Automation, AutomationDraft } from "../../api/src/automations";
 
 type Draft = AutomationDraft & { id?: string; enabled: boolean };
@@ -25,12 +26,6 @@ const triggers: Record<AutomationDraft["trigger"], string> = {
   account: "Al pasar la cuenta a Vencida o Bloqueada",
   purchase: "Días después de una compra",
 };
-const sample = (value: string) =>
-  value
-    .replaceAll("{nombre}", "Ana")
-    .replaceAll("{puntos}", "200")
-    .replaceAll("{vence}", "31/12/2026");
-
 export function CustomAutomations({
   data,
   cmd,
@@ -278,42 +273,9 @@ export function CustomAutomations({
             onChange={(e) => change("frequencyDays", Number(e.target.value))}
           />
         </label>
-        <label className="field">
-          Título
-          <input
-            value={draft.title}
-            maxLength={200}
-            onChange={(e) => change("title", e.target.value)}
-          />
-        </label>
-        <label className="field">
-          Texto
-          <textarea
-            rows={4}
-            value={draft.body}
-            onChange={(e) => change("body", e.target.value)}
-          />
-        </label>
-        <div className="row">
-          {["nombre", "puntos", "vence"].map((variable) => (
-            <button
-              type="button"
-              key={variable}
-              onClick={() => change("body", draft.body + ` {${variable}}`)}
-            >
-              {variable}
-            </button>
-          ))}
-        </div>
-        <details>
-          <summary>Vista previa con datos de ejemplo</summary>
-          <strong>{sample(draft.title)}</strong>
-          <p>{sample(draft.body)}</p>
-          <p>
-            Si no querés recibir más mensajes del Club, desactivalos en Mi
-            perfil &gt; Mensajes o respondé BAJA.
-          </p>
-        </details>
+        <MessageEditor title={draft.title} body={draft.body} channel={draft.channel}
+          onTitleChange={(value) => change("title", value)} onBodyChange={(value) => change("body", value)}
+          variables={[{ key: "nombre", label: "Nombre" }, { key: "puntos", label: "Puntos" }, { key: "vence", label: "Vencimiento" }]} />
         <label>
           <input
             type="checkbox"

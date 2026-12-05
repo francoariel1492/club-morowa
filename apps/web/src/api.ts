@@ -4,7 +4,7 @@ export type View = ReturnType<typeof publicView> & {
   demo: boolean;
   mailReady?: boolean;
   mailTestRecipient?: string;
-  currentUser?: { name?: string; email: string };
+  currentUser?: { name?: string; email: string; customerStatus?: string };
 };
 export class ApiError extends Error {
   constructor(message: string, public readonly code?: string) {

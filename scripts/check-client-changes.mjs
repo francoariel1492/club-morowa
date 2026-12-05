@@ -415,9 +415,25 @@ assert.equal((await call("state", undefined, customerOnlyLogin.cookie)).status, 
 const reactivated = await call("login", { login: resetFixture.email, password: newPassword });
 assert.equal(reactivated.data.actor.role, "seller");
 assert.equal(reactivated.data.canSwitchView, true);
+const audienceState = (await call("state", undefined, admin.cookie)).data;
+const audienceConfig = structuredClone(audienceState.config);
+audienceConfig.warnDays = 365;
+const audience = await call("templates/audience", { key: "expiry", config: audienceConfig }, admin.cookie);
+assert.equal(audience.status, 201);
+assert.ok(audience.data.count > 0);
+assert.equal((await call("templates/audience", { key: "expiry", config: audienceConfig }, seller.cookie)).status, 400);
+const afterAudience = (await call("state", undefined, admin.cookie)).data;
+assert.equal(afterAudience.messages.length, audienceState.messages.length);
+assert.equal(afterAudience.outbox.length, audienceState.outbox.length);
 const legalConfig = (await call("state", undefined, admin.cookie)).data.config;
+const previousTerms = legalConfig.terms;
 legalConfig.terms += "\nActualización de prueba.";
 assert.equal((await call("command", { action: "config.save", input: legalConfig }, admin.cookie)).status, 201);
+const legalHistory = await call("legal/history?field=terms", undefined, admin.cookie);
+assert.equal(legalHistory.status, 200);
+assert.equal(legalHistory.data[0].detail.previous.text, previousTerms);
+assert.equal(legalHistory.data[0].detail.current.text, legalConfig.terms);
+assert.equal((await call("legal/history?field=terms", undefined, seller.cookie)).status, 400);
 const deniedBeforeAcceptance = await call("state", undefined, login.cookie);
 assert.equal(deniedBeforeAcceptance.status, 403);
 assert.equal(deniedBeforeAcceptance.data.code, "TERMS_REQUIRED");
@@ -427,6 +443,28 @@ assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.
 assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.legal }, login.cookie)).status, 201);
 assert.equal((await call("state", undefined, login.cookie)).status, 200);
 assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.legal }, seller.cookie)).status, 400);
+const currentLegal = (await call("public-config")).data;
+const selfRegistration = {
+  firstName: "Vendedora", lastName: "Prueba", area: "261", phone: "5551234",
+  birthday: "20/11", accepted: true, termsVersion: currentLegal.termsVersion,
+  privacyVersion: currentLegal.privacyVersion, emailConsent: false,
+};
+assert.equal((await call("team/register-club", { ...selfRegistration, accepted: false }, seller.cookie)).status, 400);
+assert.equal((await call("team/register-club", { ...selfRegistration, termsVersion: "antigua" }, seller.cookie)).status, 400);
+assert.equal((await call("team/register-club", selfRegistration, seller.cookie)).status, 201);
+assert.equal((await call("team/register-club", selfRegistration, seller.cookie)).status, 400);
+assert.equal((await call("session/view", { view: "portal" }, seller.cookie)).status, 400);
+const sellerDuringReview = await call("login", { login: "vendedora@morowa.local", password: "MorowaDemo2026!" });
+assert.equal(sellerDuringReview.data.actor.role, "seller");
+const teamCustomer = (await call("state", undefined, admin.cookie)).data.customers.find((item) => item.email === "vendedora@morowa.local");
+assert.equal(teamCustomer.status, "approval");
+assert.equal((await call("command", { action: "registration.approve", input: { customerId: teamCustomer.id } }, admin.cookie)).status, 201);
+assert.equal((await call("session/view", { view: "portal" }, seller.cookie)).data.actor.role, "customer");
+const ownPortal = (await call("state", undefined, seller.cookie)).data;
+assert.equal(ownPortal.customers[0].id, teamCustomer.id);
+assert.equal(ownPortal.vouchers.filter((voucher) => voucher.kind === "welcome").length, 1);
+assert.equal((await call("session/view", { view: "panel" }, seller.cookie)).data.actor.role, "seller");
+assert.equal((await call("command", { action: "purchase.create", input: { customerId: teamCustomer.id, pdv: "0001", number: "88888888", amount: 10000 } }, seller.cookie)).status, 400);
 console.log(
   "Registro, aceptación legal, activación, permisos e importación: OK",
 );

@@ -381,6 +381,38 @@ assert.equal(
   ).accountStatus,
   "Vencida",
 );
+const teamInput = { name: "Clienta de prueba", email: resetFixture.email, role: "seller", invite: true };
+const linkPreview = await call("team", teamInput, admin.cookie);
+assert.equal(linkPreview.data.needsConfirmation, true);
+assert.equal((await call("team", { ...teamInput, linkCustomer: true }, admin.cookie)).data.linked, true);
+const linkedLogin = await call("login", { login: resetFixture.email, password: newPassword });
+assert.equal(linkedLogin.status, 201);
+assert.equal(linkedLogin.data.actor.role, "seller");
+assert.equal(linkedLogin.data.canSwitchView, true);
+assert.equal(
+  (await call("command", { action: "purchase.create", input: { customerId: resetFixture.id, pdv: "0001", number: "87654321", amount: 10000 } }, linkedLogin.cookie)).status,
+  400,
+);
+const portalSession = await call("session/view", { view: "portal" }, linkedLogin.cookie);
+assert.equal(portalSession.data.actor.role, "customer");
+const portalState = await call("state", undefined, linkedLogin.cookie);
+assert.equal(portalState.data.customers.length, 1);
+assert.equal(portalState.data.customers[0].id, resetFixture.id);
+assert.equal((await call("team", undefined, linkedLogin.cookie)).status, 400);
+assert.equal((await call("session/view", { view: "panel" }, linkedLogin.cookie)).data.actor.role, "seller");
+assert.equal((await call("session/view", { view: "panel" }, login.cookie)).status, 400);
+const legalConfig = (await call("state", undefined, admin.cookie)).data.config;
+legalConfig.terms += "\nActualización de prueba.";
+assert.equal((await call("command", { action: "config.save", input: legalConfig }, admin.cookie)).status, 201);
+const deniedBeforeAcceptance = await call("state", undefined, login.cookie);
+assert.equal(deniedBeforeAcceptance.status, 403);
+assert.equal(deniedBeforeAcceptance.data.code, "TERMS_REQUIRED");
+const legalSession = await call("session", undefined, login.cookie);
+assert.ok(legalSession.data.legal);
+assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.legal, termsVersion: "antigua" }, login.cookie)).status, 400);
+assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.legal }, login.cookie)).status, 201);
+assert.equal((await call("state", undefined, login.cookie)).status, 200);
+assert.equal((await call("legal/accept", { accepted: true, ...legalSession.data.legal }, seller.cookie)).status, 400);
 console.log(
-  "Registro, activación, permisos e importación con confirmación y protección ante cambios: OK",
+  "Registro, aceptación legal, activación, permisos e importación: OK",
 );

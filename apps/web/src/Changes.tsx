@@ -20,11 +20,15 @@ export function Team() {
   }, []);
   async function save(b: any) {
     try {
-      const r = await api("team", b);
+      let r = await api("team", b);
+      if (r.needsConfirmation) {
+        if (!confirm(`${r.customerName} ya es clienta. ¿Vincular su cuenta existente al equipo? Mantendrá su contraseña.`)) return false;
+        r = await api("team", { ...b, linkCustomer: true });
+      }
       if (r.link) {
         await navigator.clipboard.writeText(r.link);
         setNotice("Enlace de acceso copiado.");
-      } else setNotice("Usuario guardado.");
+      } else setNotice(r.linked ? "Cuenta vinculada. La persona ingresa con su contraseña actual." : "Usuario guardado.");
       await load();
       return true;
     } catch (e) {
@@ -704,6 +708,8 @@ export function ReportCenter({ initialType = "summary" }: { initialType?: string
         local.
         {(type === "annual" || type === "comparison") &&
           " Se usa el año y mes de la fecha desde."}
+        {type === "retention" &&
+          " La cohorte incluye primeras compras registradas en el período; se cuenta si hubo otra compra dentro de los 60 días siguientes. El porcentaje usa solo las clientas cuyo plazo de 60 días ya terminó. Sin historial anterior no puede saberse si la primera compra registrada fue realmente la primera."}
       </p>
       {error && <p role="alert">{error}</p>}
       {loading && <p>Cargando reporte…</p>}
@@ -795,6 +801,9 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
     from: "",
     to: "",
     sendAt: "",
+    sendInitial: true,
+    reminderDays: "",
+    reminderTime: "09:00",
     amount: 5000,
     min: 50000,
     bonus: 100,
@@ -924,7 +933,7 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
                     ...draft,
                     from: draft.from + "T00:00:00-03:00",
                     to: draft.to + "T23:59:59-03:00",
-                    sendAt: draft.sendAt + "T00:00:00-03:00",
+                    sendAt: draft.sendInitial === false ? undefined : draft.sendAt + "T00:00:00-03:00",
                   })
                 ) {
                   setOpen(false);
@@ -1012,7 +1021,6 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
               </label>
               <div className="form-grid">
                 {[
-                  ["sendAt", "Enviar mensaje"],
                   ["from", "Desde"],
                   ["to", "Hasta"],
                 ].map(([k, l]) => (
@@ -1027,6 +1035,26 @@ export function CampaignCenter({ data, cmd }: { data: View; cmd: Command }) {
                   </label>
                 ))}
               </div>
+              <label className="check">
+                <input type="checkbox" checked={draft.sendInitial !== false} onChange={(e) => set("sendInitial", e.target.checked)} />
+                Enviar aviso inicial
+              </label>
+              {draft.sendInitial !== false && (
+                <label className="field">
+                  Fecha del aviso inicial
+                  <input type="date" required value={draft.sendAt} onChange={(e) => set("sendAt", e.target.value)} />
+                </label>
+              )}
+              <label className="field">
+                Recordatorio antes del final (días; opcional)
+                <input type="number" min="1" max="365" value={draft.reminderDays ?? ""} onChange={(e) => set("reminderDays", e.target.value)} />
+              </label>
+              {draft.reminderDays !== "" && draft.reminderDays !== undefined && (
+                <label className="field">
+                  Hora del recordatorio (Argentina)
+                  <input type="time" required value={draft.reminderTime || "09:00"} onChange={(e) => set("reminderTime", e.target.value)} />
+                </label>
+              )}
               <label className="field">
                 Mensaje
                 <textarea

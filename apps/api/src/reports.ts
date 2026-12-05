@@ -356,6 +356,27 @@ export function reportRows(
           p.customerId === id && p.status === "active" && p.createdAt < from,
       ),
     );
+    const firstPurchases = new Map<string, typeof s.purchases>();
+    for (const purchase of s.purchases) {
+      if (purchase.status !== "active" || purchase.createdAt > now) continue;
+      const list = firstPurchases.get(purchase.customerId) || [];
+      list.push(purchase);
+      firstPurchases.set(purchase.customerId, list);
+    }
+    const cohort = [...firstPurchases.values()]
+      .map((list) => list.sort((a, b) => a.createdAt.localeCompare(b.createdAt)))
+      .filter((list) => inPeriod(list[0].createdAt));
+    const returnedWithin60 = cohort.filter((list) =>
+      list.length > 1 && list[1].createdAt <= days(list[0].createdAt, 60),
+    ).length;
+    const pending = cohort.filter((list) =>
+      (list.length < 2 || list[1].createdAt > days(list[0].createdAt, 60)) &&
+      days(list[0].createdAt, 60) > now,
+    ).length;
+    const completed = cohort.filter((list) => days(list[0].createdAt, 60) <= now);
+    const completedReturns = completed.filter((list) =>
+      list.length > 1 && list[1].createdAt <= days(list[0].createdAt, 60),
+    ).length;
     return [
       {
         "Clientas compradoras": buyers.size,
@@ -363,6 +384,13 @@ export function reportRows(
         "Recompra %": buyers.size
           ? Math.round((repeat.length / buyers.size) * 100)
           : 0,
+        "Nuevas con primera compra en el período": cohort.length,
+        "Nuevas que volvieron en 60 días": returnedWithin60,
+        "Nuevas aún en seguimiento": pending,
+        "Nuevas con 60 días cumplidos": completed.length,
+        "Recompra en 60 días (cohorte completa) %": completed.length
+          ? Math.round((completedReturns / completed.length) * 100)
+          : "Sin datos",
       },
     ];
   }

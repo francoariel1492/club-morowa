@@ -56,6 +56,37 @@ export function acceptTerms(s: State, c: Customer, input: any, now: string) {
   c.whatsappConsent = input.whatsappConsent === true;
 }
 
+export function currentLegalVersion(s: State) {
+  return {
+    termsVersion: s.config.termsVersion || "prueba-2026-11-15",
+    privacyVersion: s.config.privacyVersion || "prueba-2026-11-15",
+  };
+}
+
+export function needsLegalAcceptance(s: State, c: Customer) {
+  const version = currentLegalVersion(s);
+  return !c.acceptedAt ||
+    c.termsVersion !== version.termsVersion ||
+    c.privacyVersion !== version.privacyVersion;
+}
+
+export function acceptUpdatedTerms(
+  s: State,
+  c: Customer,
+  input: { accepted?: unknown; termsVersion?: unknown; privacyVersion?: unknown },
+  now: string,
+) {
+  const version = currentLegalVersion(s);
+  ensure(input.accepted === true, "Aceptá las bases y la política de privacidad.");
+  ensure(
+    input.termsVersion === version.termsVersion &&
+      input.privacyVersion === version.privacyVersion,
+    "Los textos cambiaron. Revisá las versiones actuales antes de aceptar.",
+  );
+  c.acceptedAt = now;
+  Object.assign(c, version);
+}
+
 
 
 // Legacy imports can contain unused invitations sharing an activated email.

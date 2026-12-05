@@ -195,6 +195,10 @@ export function extensionCommand(
         (c) => c.id === (staffSubmission ? b.customerId : a.customerId),
       );
       ensure(c?.status === "active", "Cuenta no habilitada.");
+      ensure(
+        !staffSubmission || a.role !== "seller" || !a.customerId || c.id !== a.customerId,
+        "Otra persona del equipo debe registrar tus compras y canjes.",
+      );
       ensureAccountAllowed(c, a, staffSubmission && b.authorizeAccount);
       ensure(
         staffSubmission ||
@@ -295,6 +299,10 @@ export function extensionCommand(
         "Solicitud ya resuelta.",
       );
       const c = s.customers.find((c) => c.id === t.customerId)!;
+      ensure(
+        a.role !== "seller" || !a.customerId || c.id !== a.customerId,
+        "Otra persona del equipo debe revisar tu compra.",
+      );
       if (b.resolution === "approved") {
         ensureAccountAllowed(c, a, b.authorizeAccount);
         const voucher =

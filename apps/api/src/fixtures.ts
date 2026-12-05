@@ -70,6 +70,10 @@ export async function demoState(
     c.acceptedAt = ["active", "approval"].includes(c.status)
       ? joined
       : undefined;
+    if (c.acceptedAt) {
+      c.termsVersion = s.config.termsVersion;
+      c.privacyVersion = s.config.privacyVersion;
+    }
     c.account = {
       bands: i === 7 ? [0, 0, 0, 0, 40500] : [0, 50000, 0, 0, 0],
       updatedAt: days(now, i % 3 === 0 ? -10 : -2),

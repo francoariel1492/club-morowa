@@ -10,6 +10,26 @@ import {
 } from "../apps/api/src/domain";
 import { reportRows } from "../apps/api/src/reports";
 const now = "2026-11-15T15:00:00.000Z";
+test("recompra cuenta nuevas que vuelven dentro de 60 días y distingue las que siguen en seguimiento", () => {
+  const s = emptyState();
+  const admin = { id: "a", role: "admin" } as const;
+  const dates = [
+    ["2026-09-01T15:00:00.000Z", "2026-10-31T15:00:00.000Z"],
+    ["2026-09-02T15:00:00.000Z", "2026-11-02T15:00:00.000Z"],
+    ["2026-09-30T15:00:00.000Z"],
+    ["2026-08-01T15:00:00.000Z", "2026-09-10T15:00:00.000Z"],
+  ];
+  dates.forEach((list, i) => {
+    const c = newCustomer(s, { name: `Clienta ${i}`, email: `${i}@example.invalid` }, list[0], "active");
+    list.forEach((at, j) => purchase(s, admin, { customerId: c.id, pdv: "0001", number: String(i * 2 + j + 1), amount: 10000 }, at));
+  });
+  const row = reportRows(s, "retention", "2026-09-01T00:00:00.000Z", "2026-09-30T23:59:59.999Z", now)[0];
+  assert.equal(row["Nuevas con primera compra en el período"], 3);
+  assert.equal(row["Nuevas que volvieron en 60 días"], 1);
+  assert.equal(row["Nuevas aún en seguimiento"], 1);
+  assert.equal(row["Nuevas con 60 días cumplidos"], 2);
+  assert.equal(row["Recompra en 60 días (cohorte completa) %"], 50);
+});
 test("reporte de campañas cuenta solo compras con multiplicador registrado y advierte detalle faltante", () => {
   const s = emptyState();
   const admin = { id: "a", role: "admin" } as const;

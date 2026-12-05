@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { purchaseTotals } from "./purchase-totals";
 import { argentinaPhone, birthdayInput, fullArgentinaPhone, personName } from "./identity";
 import { processAutomations, saveAutomation } from "./automations";
+import { footer, promotionalTemplate } from "./message-text";
+export { footer } from "./message-text";
 import type { Automation, AutomationPosition } from "./automations";
 export type Role = "admin" | "seller" | "customer";
 export interface Actor {
@@ -122,6 +124,10 @@ export interface Campaign {
   segment?: string;
   customerId?: string;
   sendAt?: string;
+  sendInitial?: boolean;
+  reminderDays?: number;
+  reminderTime?: string;
+  reminderSent?: boolean;
   amount?: number;
   percent?: number;
   min?: number;
@@ -205,7 +211,12 @@ export interface Config {
   dailyVoucherLimit?: number;
   voucherWarnDays?: number;
   secondExpiryReminder?: boolean;
+  secondExpiryDays?: number;
+  expiryTime?: string;
+  voucherExpiryTime?: string;
   birthdayHour?: number;
+  birthdayTiming?: "day" | "before" | "week";
+  birthdayDaysBefore?: number;
   per1000: number;
   rounding: "near" | "down" | "up";
   expiryMonths: number;
@@ -251,6 +262,7 @@ export interface State {
     userId: string;
     expires: string;
     lastActive?: string;
+    view?: "portal" | "panel";
   }[];
   config: Config;
 }
@@ -284,8 +296,18 @@ export function ensure(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
 export const money = (n: number) => "$" + n.toLocaleString("es-AR");
-export const footer =
-  " Si no querés recibir más mensajes del Club, desactivalos en Mi perfil > Mensajes o respondé BAJA.";
+function scheduledDaysBefore(end: string, daysBefore: number, time: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Mendoza",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(end));
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const [hour, minute] = time.split(":").map(Number);
+  return new Date(Date.UTC(get("year"), get("month") - 1, get("day") - daysBefore, hour + 3, minute)).toISOString();
+}
 export const defaultConfig: Config = {
   accountOverdueMinimum: 0,
   privacy:
@@ -437,7 +459,7 @@ export function notify(
   now: string,
   email = true,
   source: Message["source"] = "automatic",
-  options: { portal?: boolean; templateKey?: string; automationName?: string; actorId?: string } = {},
+  options: { portal?: boolean; emailBody?: string; templateKey?: string; automationName?: string; actorId?: string } = {},
 ) {
   const messageId = options.portal === false ? undefined : id();
   if (messageId)
@@ -463,7 +485,7 @@ export function notify(
       id: id(),
       to: c.email,
       subject: title,
-      text: body,
+      text: options.emailBody ?? body,
       status: "pending",
       attempts: 0,
       createdAt: now,
@@ -493,26 +515,20 @@ export function template(
           k
         ] ?? m,
     );
-  const service = [
-    "welcome",
-    "purchaseApproved",
-    "purchaseRejected",
-    "recovery",
-    "invite",
-  ].includes(key);
+  const service = !promotionalTemplate(key);
   if (!service && (!c.emailConsent || promotionCount(s, c.id, now) >= 4))
     return false;
-  const body = fill(key === "welcome" ? t.body.replace(footer, "") : t.body);
+  const body = fill(t.body.replace(footer, ""));
   return notify(
     s,
     c,
     fill(t.title),
-    service || body.includes(footer.trim()) ? body : body + footer,
+    body,
     service ? "service" : key,
     now,
     t.channel !== "portal",
     "automatic",
-    { portal: t.channel !== "email", templateKey: key },
+    { portal: t.channel !== "email", templateKey: key, emailBody: service ? body : body + footer },
   );
 }
 export function gift(
@@ -888,6 +904,9 @@ export function annul(
   }
 }
 export function daily(s: State, now: string) {
+  const warningDue = (expires: string, before: number, time?: string) => {
+    return (time ? scheduledDaysBefore(expires, before, time) : days(expires, -before)) <= now;
+  };
   for (const v of s.vouchers) {
     if (v.status === "requested" && (v.requestExpires || v.expires) <= now) {
       cancel(s, v, now);
@@ -903,7 +922,7 @@ export function daily(s: State, now: string) {
       !v.warned &&
       ["available", "requested"].includes(v.status) &&
       v.expires > now &&
-      v.expires <= days(now, s.config.voucherWarnDays ?? 3),
+      warningDue(v.expires, s.config.voucherWarnDays ?? 3, s.config.voucherExpiryTime),
   )) {
     const c = s.customers.find((c) => c.id === v.customerId);
     if (c?.status === "active") {
@@ -931,7 +950,7 @@ export function daily(s: State, now: string) {
       l.warned &&
       l.remaining > 0 &&
       l.expires > now &&
-      l.expires <= days(now, 7)
+      warningDue(l.expires, s.config.secondExpiryDays ?? 7, s.config.expiryTime)
     ) {
       const c = s.customers.find((c) => c.id === l.customerId);
       if (c?.status === "active") {
@@ -967,7 +986,7 @@ export function daily(s: State, now: string) {
       !l.warned &&
       l.remaining > 0 &&
       l.expires > now &&
-      l.expires <= days(now, s.config.warnDays)
+      warningDue(l.expires, s.config.warnDays, s.config.expiryTime)
     ) {
       const c = s.customers.find((c) => c.id === l.customerId);
       if (c?.status === "active") {
@@ -978,12 +997,18 @@ export function daily(s: State, now: string) {
             "expiry",
             {
               puntos: String(l.remaining),
-              fecha: new Date(l.expires).toLocaleDateString("es-AR"),
+              fecha: new Date(l.expires).toLocaleDateString("es-AR", {
+                timeZone: "America/Argentina/Mendoza",
+              }),
             },
             now,
           )
-        )
+        ) {
           l.warned = true;
+          if (s.config.secondExpiryReminder &&
+              warningDue(l.expires, s.config.secondExpiryDays ?? 7, s.config.expiryTime))
+            l.warned7 = true;
+        }
       }
     }
   }
@@ -995,22 +1020,25 @@ export function daily(s: State, now: string) {
     hour: "2-digit",
     hourCycle: "h23",
   }).format(new Date(now));
-  const [date, hour] = local.split(", ");
-  const dm = date.slice(0, 5);
-  const year = date.slice(-4);
+  const [date] = local.split(", ");
+  const currentYear = Number(date.slice(-4));
   for (const c of s.customers.filter(
-    (c) => c.status === "active" && c.birthday === dm,
+    (c) => c.status === "active" && !!c.birthday,
   )) {
-    if (
-      s.config.birthday.enabled !== false &&
-      Number(hour) >= (s.config.birthdayHour ?? 9) &&
-      !s.audit.some(
-        (e) =>
-          e.action === "birthday.generated" &&
-          e.target === c.id &&
-          (e.detail as any)?.year === year,
-      )
-    ) {
+    for (const birthdayYear of [currentYear, currentYear + 1]) {
+      const [day, month] = c.birthday.split("/").map(Number);
+      const birthday = new Date(Date.UTC(birthdayYear, month - 1, day));
+      if (birthday.getUTCMonth() !== month - 1 || birthday.getUTCDate() !== day) continue;
+      const offset = s.config.birthdayTiming === "before"
+        ? s.config.birthdayDaysBefore ?? 1
+        : s.config.birthdayTiming === "week"
+          ? (birthday.getUTCDay() + 6) % 7
+          : 0;
+      const scheduled = new Date(Date.UTC(birthdayYear, month - 1, day - offset, (s.config.birthdayHour ?? 9) + 3)).toISOString();
+      const end = new Date(Date.UTC(birthdayYear, month - 1, day + 1, 3)).toISOString();
+      const year = String(birthdayYear);
+      if (s.config.birthday.enabled === false || scheduled > now || now >= end ||
+          s.audit.some((e) => e.action === "birthday.generated" && e.target === c.id && (e.detail as any)?.year === year)) continue;
       gift(s, c, "birthday", now);
       audit(
         s,
@@ -1023,48 +1051,59 @@ export function daily(s: State, now: string) {
     }
   }
   for (const campaign of s.campaigns) {
-    if (
-      !campaign.sent &&
-      !campaign.paused &&
-      !campaign.finishedAt &&
-      (campaign.sendAt || campaign.from) <= now &&
-      (campaign.manual || campaign.to >= now)
-    ) {
-      campaign.recipients = [];
-      for (const c of promotionAudience(
-        s,
-        campaign.segment || "all",
-        now,
-        campaign.customerId,
-      ).recipients) {
-        const body = campaign.body
-          .replace(/\{nombre\}/g, c.firstName || c.name)
-          .replace(
-            /\{desde\}/g,
-            new Date(campaign.from).toLocaleDateString("es-AR", {
-              timeZone: "America/Argentina/Mendoza",
-            }),
-          )
-          .replace(
-            /\{hasta\}/g,
-            new Date(campaign.to).toLocaleDateString("es-AR", {
-              timeZone: "America/Argentina/Mendoza",
-            }),
-          );
-        notify(
+    const sendInitial = campaign.sendInitial !== false && !campaign.sent &&
+      (campaign.sendAt || campaign.from) <= now;
+    const sendReminder = !campaign.manual && campaign.reminderDays !== undefined &&
+      !campaign.reminderSent && campaign.from <= now &&
+      scheduledDaysBefore(campaign.to, campaign.reminderDays, campaign.reminderTime || "09:00") <= now;
+    if (!campaign.paused && !campaign.finishedAt && (campaign.manual || campaign.to >= now) && (sendInitial || sendReminder)) {
+      const send = () => {
+        const recipients = new Set(campaign.recipients || []);
+        for (const c of promotionAudience(
           s,
-          c,
-          campaign.name,
-          body + footer,
-          campaign.manual ? "notice" : "campaign",
+          campaign.segment || "all",
           now,
-          true,
-          campaign.manual ? "manual" : "campaign",
-          { actorId: campaign.actorId },
-        );
-        campaign.recipients.push(c.id);
+          campaign.customerId,
+        ).recipients) {
+          const body = campaign.body
+            .replace(/\{nombre\}/g, c.firstName || c.name)
+            .replace(
+              /\{desde\}/g,
+              new Date(campaign.from).toLocaleDateString("es-AR", {
+                timeZone: "America/Argentina/Mendoza",
+              }),
+            )
+            .replace(
+              /\{hasta\}/g,
+              new Date(campaign.to).toLocaleDateString("es-AR", {
+                timeZone: "America/Argentina/Mendoza",
+              }),
+            );
+          notify(
+            s,
+            c,
+            campaign.name,
+            body + footer,
+            campaign.manual ? "notice" : "campaign",
+            now,
+            true,
+            campaign.manual ? "manual" : "campaign",
+            { actorId: campaign.actorId },
+          );
+          recipients.add(c.id);
+        }
+        campaign.recipients = [...recipients];
+      };
+      if (sendInitial && sendReminder) {
+        campaign.sent = true;
+      } else if (sendInitial) {
+        send();
+        campaign.sent = true;
       }
-      campaign.sent = true;
+      if (sendReminder) {
+        send();
+        campaign.reminderSent = true;
+      }
     }
   }
   for (const campaign of s.campaigns.filter(
@@ -1217,6 +1256,14 @@ export function execute(
   );
   const cid = a.role === "customer" ? a.customerId : input.customerId;
   const c = s.customers.find((c) => c.id === cid);
+  if (a.role === "seller" && a.customerId) {
+    const target = action === "voucher.redeem"
+      ? s.vouchers.find((voucher) => voucher.id === input.id)?.customerId
+      : action === "purchase.annul"
+        ? s.purchases.find((purchase) => purchase.id === input.id)?.customerId
+        : ["purchase.create", "voucher.request"].includes(action) ? cid : undefined;
+    ensure(target !== a.customerId, "Otra persona del equipo debe registrar tus compras y canjes.");
+  }
   let result: any = { ok: true };
   let detailFields: string[] | undefined;
   switch (action) {
@@ -1583,6 +1630,19 @@ export function execute(
         !input.sendAt || Number.isFinite(Date.parse(input.sendAt)),
         "Fecha de envío inválida.",
       );
+      const reminderDays = input.reminderDays === undefined || input.reminderDays === null || input.reminderDays === ""
+        ? undefined : Number(input.reminderDays);
+      ensure(
+        reminderDays === undefined || (Number.isInteger(reminderDays) && reminderDays >= 1 && reminderDays <= 365),
+        "Ingresá entre 1 y 365 días para el recordatorio.",
+      );
+      const reminderTime = reminderDays === undefined ? undefined : String(input.reminderTime || "09:00");
+      ensure(!reminderTime || /^([01]\d|2[0-3]):[0-5]\d$/.test(reminderTime), "Ingresá un horario válido para el recordatorio.");
+      ensure(
+        reminderDays === undefined || scheduledDaysBefore(input.to, reminderDays, reminderTime!) >= new Date(input.from).toISOString(),
+        "El recordatorio debe caer durante la campaña.",
+      );
+      ensure(input.sendInitial !== false || reminderDays !== undefined, "Elegí al menos un aviso.");
       if (type === "multiplier")
         ensure(
           [2, 3].includes(Number(input.multiplier)),
@@ -1608,6 +1668,9 @@ export function execute(
         from: new Date(input.from).toISOString(),
         to: new Date(input.to).toISOString(),
         sendAt: input.sendAt ? new Date(input.sendAt).toISOString() : undefined,
+        sendInitial: input.sendInitial !== false,
+        reminderDays,
+        reminderTime,
         multiplier: type === "multiplier" ? Number(input.multiplier) : 1,
         amount: Number(input.amount) || 0,
         percent: Number(input.percent) || undefined,
@@ -1731,6 +1794,27 @@ export function execute(
         Number.isInteger(cfg.dailyVoucherLimit ?? 1) &&
           (cfg.dailyVoucherLimit ?? 1) > 0,
         "Límite diario inválido.",
+      );
+      for (const [label, value] of [
+        ["Horario de puntos", cfg.expiryTime],
+        ["Horario de vouchers", cfg.voucherExpiryTime],
+      ] as const)
+        ensure(!value || /^([01]\d|2[0-3]):[0-5]\d$/.test(value), `${label} inválido.`);
+      ensure(
+        Number.isInteger(cfg.secondExpiryDays ?? 7) && (cfg.secondExpiryDays ?? 7) > 0 && (cfg.secondExpiryDays ?? 7) < 10000,
+        "Los días del segundo recordatorio son inválidos.",
+      );
+      ensure(
+        !cfg.secondExpiryReminder || (cfg.secondExpiryDays ?? 7) < cfg.warnDays,
+        "El segundo recordatorio debe ser más cercano al vencimiento que el primero.",
+      );
+      ensure(
+        ["day", "before", "week"].includes(cfg.birthdayTiming ?? "day") &&
+        Number.isInteger(cfg.birthdayDaysBefore ?? 1) &&
+        (cfg.birthdayDaysBefore ?? 1) >= 1 && (cfg.birthdayDaysBefore ?? 1) <= 365 &&
+        Number.isInteger(cfg.birthdayHour ?? 9) &&
+        (cfg.birthdayHour ?? 9) >= 0 && (cfg.birthdayHour ?? 9) <= 23,
+        "La programación de cumpleaños es inválida.",
       );
       ensure(
         Number.isFinite(cfg.accountOverdueMinimum ?? 0) &&

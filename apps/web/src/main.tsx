@@ -30,11 +30,12 @@ import {
   Monitor,
   Download,
 } from "lucide-react";
-import { api, View, cash, date, labels } from "./api";
+import { api, ApiError, View, cash, date, labels } from "./api";
 import { messageHistory, MessageHistoryItem } from "./message-history";
 import { CustomAutomations } from "./CustomAutomations";
 import { History } from "./History";
 import type { Config, Customer } from "../../api/src/domain";
+import { footer, promotionalTemplate } from "../../api/src/message-text";
 import {
   defaultPointOfSale,
   purchaseTotals,
@@ -48,6 +49,12 @@ import {
   MessageComposer,
 } from "./Changes";
 type Command = (action: string, input?: any) => Promise<boolean>;
+type Session = {
+  actor: { id: string; role: "admin" | "seller" | "customer"; customerId?: string };
+  mustChange: boolean;
+  canSwitchView?: boolean;
+  legal: { terms: string; privacy: string; termsVersion: string; privacyVersion: string } | null;
+};
 function Brand() {
   return (
     <div className="brand">
@@ -182,7 +189,7 @@ function CheckBox({
     </label>
   );
 }
-function Auth({ onSession }: { onSession: (s: any) => void }) {
+function Auth({ onSession }: { onSession: (s: Session) => void }) {
   const token = location.hash.startsWith("#activar/")
     ? location.hash.slice(9)
     : "";
@@ -558,8 +565,63 @@ function ApproveRegistration({ cid, cmd }: { cid: string; cmd: Command }) {
     </>
   );
 }
+function UpdatedTerms({
+  legal,
+  onSession,
+  logout,
+  backToPanel,
+}: {
+  legal: NonNullable<Session["legal"]>;
+  onSession: (session: Session) => void;
+  logout: () => Promise<void>;
+  backToPanel?: () => Promise<void>;
+}) {
+  const [document, setDocument] = useState<"terms" | "privacy" | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="auth-shell">
+      <section className="card">
+        <Brand />
+        <h1>Actualizamos las bases del Club</h1>
+        <p>Revisá las bases y la política de privacidad para continuar.</p>
+        <div className="row">
+          <button type="button" onClick={() => setDocument("terms")}>Bases del Club</button>
+          <button type="button" onClick={() => setDocument("privacy")}>Política de privacidad</button>
+        </div>
+        {error && <p className="note warn" role="alert">{error}</p>}
+        <button className="primary" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            onSession(await api<Session>("legal/accept", {
+              accepted: true,
+              termsVersion: legal.termsVersion,
+              privacyVersion: legal.privacyVersion,
+            }));
+          } catch (e) {
+            setError((e as Error).message);
+            try {
+              onSession(await api<Session>("session"));
+            } catch (refreshError) {
+              setError((refreshError as Error).message);
+            }
+          } finally {
+            setBusy(false);
+          }
+        }}>Acepto las bases y la política de privacidad</button>
+        <button type="button" onClick={() => void logout()}>Salir</button>
+        {backToPanel && <button type="button" onClick={() => void backToPanel()}>Ir al panel</button>}
+        {document && (
+          <Modal title={document === "terms" ? "Bases del Club" : "Política de privacidad"} close={() => setDocument(null)}>
+            <p className="pre">{legal[document]}</p>
+          </Modal>
+        )}
+      </section>
+    </div>
+  );
+}
 function App() {
-  const [session, setSession] = useState<any>(null),
+  const [session, setSession] = useState<Session | null>(null),
     [loading, setLoading] = useState(true),
     [data, setData] = useState<View | null>(null),
     [error, setError] = useState(""),
@@ -570,6 +632,17 @@ function App() {
       setData(await api<View>("state"));
       setError("");
     } catch (e) {
+      if (e instanceof ApiError && e.code === "TERMS_REQUIRED") {
+        try {
+          setData(null);
+          setSession(await api<Session>("session"));
+          setError("");
+          return;
+        } catch (refreshError) {
+          setError((refreshError as Error).message);
+          return;
+        }
+      }
       setError((e as Error).message);
     }
   }
@@ -603,13 +676,13 @@ function App() {
     };
   }, [session]);
   useEffect(() => {
-    api("session")
+    api<Session>("session")
       .then(setSession)
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
   useEffect(() => {
-    if (session && !session.mustChange) {
+    if (session && !session.mustChange && !session.legal) {
       void load();
       const t = setInterval(() => void load(), 30000);
       return () => clearInterval(t);
@@ -641,6 +714,16 @@ function App() {
     setSession(null);
     setData(null);
   };
+  const switchView = async (view: "portal" | "panel") => {
+    try {
+      const next = await api<Session>("session/view", { view });
+      setData(null);
+      setError("");
+      setSession(next);
+    } catch (e) {
+      setToast((e as Error).message);
+    }
+  };
   if (loading) return <div className="loading">Preparando tu espacio…</div>;
   if (!session) return <Auth onSession={setSession} />;
   if (session.mustChange)
@@ -652,6 +735,8 @@ function App() {
         <button onClick={logout}>Volver al ingreso</button>
       </section>
     );
+  if (session.legal)
+    return <UpdatedTerms legal={session.legal} onSession={setSession} logout={logout} backToPanel={session.canSwitchView ? () => switchView("panel") : undefined} />;
   return (
     <>
       {data?.demo && (
@@ -662,9 +747,9 @@ function App() {
       )}
       {data ? (
         session.actor.role === "customer" ? (
-          <Portal data={data} cmd={cmd} logout={logout} />
+          <Portal data={data} cmd={cmd} logout={logout} backToPanel={session.canSwitchView ? () => switchView("panel") : undefined} />
         ) : (
-          <Panel data={data} cmd={cmd} refresh={load} logout={logout} />
+          <Panel data={data} cmd={cmd} refresh={load} logout={logout} openPortal={session.canSwitchView ? () => switchView("portal") : undefined} />
         )
       ) : (
         <div className="loading">
@@ -695,10 +780,12 @@ function Portal({
   data,
   cmd,
   logout,
+  backToPanel,
 }: {
   data: View;
   cmd: Command;
   logout: () => void;
+  backToPanel?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState("home"),
     [choice, setChoice] = useState<any>(null),
@@ -848,6 +935,7 @@ function Portal({
       <header className="portal-header">
         <Brand />
         <div className="row">
+          {backToPanel && <button type="button" onClick={() => void backToPanel()}>Ir al panel</button>}
           <button
             className="icon mail"
             onClick={() => setTab("messages")}
@@ -1637,11 +1725,13 @@ function Panel({
   cmd,
   refresh,
   logout,
+  openPortal,
 }: {
   data: View;
   cmd: Command;
   refresh: () => Promise<void>;
   logout: () => void;
+  openPortal?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState("pending"),
     [selected, setSelected] = useState(""),
@@ -1747,6 +1837,9 @@ function Panel({
                   "Mi cuenta"}
               </strong>
               <small>{labels[data.actor.role]}</small>
+              {openPortal && <button type="button" onClick={() => {
+                if (!configDirty || confirm("Hay cambios sin guardar. ¿Ir al portal?")) void openPortal();
+              }}>Mi cuenta del Club</button>}
             </div>
             <button
               className="icon"
@@ -1822,9 +1915,6 @@ function Panel({
               <Configuration data={data} cmd={cmd} onDirty={setConfigDirty} initialTarget={configTarget} />
             )}
           </main>
-          <footer className="panel-footer">
-            CLUB MOROWA <span>Hecho para cuidar cada vínculo.</span>
-          </footer>
         </div>
       </div>
       {selected && (
@@ -4713,7 +4803,11 @@ function Configuration({
       : key === "welcome"
         ? "Al activar la cuenta"
         : key === "birthday"
-          ? "El día del cumpleaños"
+          ? cfg.birthdayTiming === "before"
+            ? `${cfg.birthdayDaysBefore ?? 1} días antes del cumpleaños`
+            : cfg.birthdayTiming === "week"
+              ? "El lunes de la semana del cumpleaños"
+              : "El día del cumpleaños"
           : key === "expiry"
             ? `${cfg.warnDays} días antes de vencer los puntos`
             : key === "voucherExpiry"
@@ -4727,6 +4821,18 @@ function Configuration({
     ...data.messages.filter((message) => message.templateKey === key).map((message) => message.createdAt),
     ...data.outbox.filter((email) => email.templateKey === key && !email.messageId).map((email) => email.createdAt),
   ].sort();
+  const sampleTemplate = (text: string) => text
+    .replaceAll("{nombre}", "Ana")
+    .replaceAll("{monto}", "$5.000")
+    .replaceAll("{regalo}", "$5.000")
+    .replaceAll("{minima}", "$50.000")
+    .replaceAll("{dias}", "30")
+    .replaceAll("{fecha}", "31/12/2026")
+    .replaceAll("{puntos}", "200")
+    .replaceAll("{codigo}", "MOR-EJEMPLO")
+    .replaceAll("{ticket}", "0001-12345678")
+    .replaceAll("{motivo}", "Motivo de ejemplo")
+    .replaceAll("{link}", "[enlace de ejemplo]");
   return (
     <>
       <form
@@ -5200,18 +5306,42 @@ function Configuration({
                     <Field label="Avisar antes de vencer los puntos (días)">
                       <input type="number" min="1" value={cfg.warnDays} onChange={(e) => update("warnDays", Number(e.target.value))} />
                     </Field>
-                    <CheckBox checked={!!cfg.secondExpiryReminder} onChange={(value) => update("secondExpiryReminder", value)}>Segundo recordatorio a los 7 días</CheckBox>
+                    <CheckBox checked={!!cfg.secondExpiryReminder} onChange={(value) => update("secondExpiryReminder", value)}>Segundo recordatorio</CheckBox>
+                    {cfg.secondExpiryReminder && <Field label="Días antes del vencimiento para el segundo aviso">
+                      <input type="number" min="1" value={cfg.secondExpiryDays ?? 7} onChange={(e) => update("secondExpiryDays", Number(e.target.value))} />
+                    </Field>}
+                    <Field label="Hora de envío de avisos de puntos (Argentina, opcional)">
+                      <input type="time" value={cfg.expiryTime || ""} onChange={(e) => update("expiryTime", e.target.value)} />
+                    </Field>
                   </>
                 )}
                 {k === "voucherExpiry" && (
-                  <Field label="Avisar antes de vencer el voucher (días)">
-                    <input type="number" min="1" value={cfg.voucherWarnDays ?? 3} onChange={(e) => update("voucherWarnDays", Number(e.target.value))} />
-                  </Field>
+                  <>
+                    <Field label="Avisar antes de vencer el voucher (días)">
+                      <input type="number" min="1" value={cfg.voucherWarnDays ?? 3} onChange={(e) => update("voucherWarnDays", Number(e.target.value))} />
+                    </Field>
+                    <Field label="Hora de envío de avisos de vouchers (Argentina, opcional)">
+                      <input type="time" value={cfg.voucherExpiryTime || ""} onChange={(e) => update("voucherExpiryTime", e.target.value)} />
+                    </Field>
+                  </>
                 )}
                 {k === "birthday" && (
-                  <Field label="Hora de cumpleaños (Argentina)">
-                    <input type="number" min="0" max="23" value={cfg.birthdayHour ?? 9} onChange={(e) => update("birthdayHour", Number(e.target.value))} />
-                  </Field>
+                  <>
+                    <Field label="Cuándo enviar el regalo de cumpleaños">
+                      <select value={cfg.birthdayTiming ?? "day"} onChange={(e) => update("birthdayTiming", e.target.value)}>
+                        <option value="day">El día del cumpleaños</option>
+                        <option value="before">Días antes</option>
+                        <option value="week">El lunes de la semana del cumpleaños</option>
+                      </select>
+                    </Field>
+                    {cfg.birthdayTiming === "before" && <Field label="Días antes del cumpleaños">
+                      <input type="number" min="1" max="365" value={cfg.birthdayDaysBefore ?? 1} onChange={(e) => update("birthdayDaysBefore", Number(e.target.value))} />
+                    </Field>}
+                    <Field label="Hora de cumpleaños (Argentina)">
+                      <input type="number" min="0" max="23" value={cfg.birthdayHour ?? 9} onChange={(e) => update("birthdayHour", Number(e.target.value))} />
+                    </Field>
+                    <button type="button" onClick={() => setTab("vouchers")}>Editar importe y vigencia del regalo</button>
+                  </>
                 )}
                 {accessTemplate(k) ? <p>Por dónde: Email. Los enlaces de acceso son privados.</p> : <Field label="Por dónde">
                   <select
@@ -5248,7 +5378,7 @@ function Configuration({
                       onClick={() =>
                         update("templates", {
                           ...cfg.templates,
-                          [k]: { ...t, body: t.body + " " + v },
+                          [k]: { ...t, body: t.body.replace(footer, "") + " " + v },
                         })
                       }
                     >
@@ -5256,22 +5386,14 @@ function Configuration({
                     </button>
                   ))}
                 </div>
-                <details>
-                  <summary>Vista previa</summary>
-                  <p>
-                    {t.body
-                      .replaceAll("{nombre}", "Ana")
-                      .replaceAll("{monto}", "$5.000")
-                      .replaceAll("{regalo}", "$5.000")
-                      .replaceAll("{minima}", "$50.000")
-                      .replaceAll("{dias}", "30")
-                      .replaceAll("{fecha}", "31/12/2026")
-                      .replaceAll("{puntos}", "200")
-                      .replaceAll("{codigo}", "MOR-EJEMPLO")
-                      .replaceAll("{ticket}", "0001-12345678")
-                      .replaceAll("{motivo}", "Motivo de ejemplo")
-                      .replaceAll("{link}", "[enlace de ejemplo]")}
-                  </p>
+                <details open>
+                  <summary>Así lo ve la clienta (datos de ejemplo)</summary>
+                  <strong>Email · Asunto: {sampleTemplate(t.title)}</strong>
+                  <p>{sampleTemplate(t.body.replace(footer, ""))}{promotionalTemplate(k) && footer}</p>
+                  {!accessTemplate(k) && <>
+                    <strong>Portal · {sampleTemplate(t.title)}</strong>
+                    <p>{sampleTemplate(t.body.replace(footer, ""))}</p>
+                  </>}
                 </details>
                 <p>
                   {templateEvents(k).length} mensajes registrados · Último: {date(templateEvents(k).at(-1))}
@@ -5341,7 +5463,7 @@ function Configuration({
                   <Field label="Texto">
                     <textarea
                       rows={4}
-                      value={t.body}
+                      value={t.body.replace(footer, "")}
                       onChange={(e) =>
                         update("templates", {
                           ...cfg.templates,
@@ -5350,6 +5472,7 @@ function Configuration({
                       }
                     />
                   </Field>
+                  {promotionalTemplate(k) && <small>La leyenda para darse de baja se agrega automáticamente al email.</small>}
                 </div>
               </div>
             ))}

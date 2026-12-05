@@ -68,6 +68,7 @@ const actions: Record<string, [string, string, string]> = {
   "customer.email.approve": ["datos", "Cambio de email aprobado", "Aprobado"],
   "customer.email.reject": ["datos", "Cambio de email rechazado", "Rechazado"],
   "customer.details": ["datos", "Datos de clienta actualizados", "Actualizado"],
+  "terms.accepted": ["datos", "Bases y privacidad aceptadas", "Aceptadas"],
   "profile.save": ["datos", "Perfil actualizado", "Actualizado"],
   "customer.block": ["datos", "Estado del Club modificado", "Actualizado"],
   "points.adjust": ["puntos", "Ajuste de puntos", "Registrado"],

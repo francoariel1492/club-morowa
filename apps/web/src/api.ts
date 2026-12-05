@@ -6,6 +6,11 @@ export type View = ReturnType<typeof publicView> & {
   mailTestRecipient?: string;
   currentUser?: { name?: string; email: string };
 };
+export class ApiError extends Error {
+  constructor(message: string, public readonly code?: string) {
+    super(message);
+  }
+}
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   const response = await fetch("/api/" + path, {
     credentials: "include",
@@ -22,7 +27,7 @@ export async function api<T = any>(path: string, body?: unknown): Promise<T> {
     );
   }
   if (!response.ok)
-    throw new Error(result.message || "No se pudo completar la operación.");
+    throw new ApiError(result.message || "No se pudo completar la operación.", result.code);
   return result;
 }
 export const cash = (n: number) =>

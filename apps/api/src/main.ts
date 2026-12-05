@@ -29,6 +29,7 @@ import {
   verifyResendWebhook,
 } from "./mail";
 import { customerForEmail } from "./identity";
+import { footer, promotionalTemplate } from "./message-text";
 import { processAutomations, queueAutomationTest } from "./automations";
 import { historyRows, HistoryQuery } from "./history";
 import { bootstrap } from "./bootstrap";
@@ -69,6 +70,9 @@ import {
   birthdayInput,
   argentinaPhone,
   acceptTerms,
+  acceptUpdatedTerms,
+  currentLegalVersion,
+  needsLegalAcceptance,
 } from "./identity";
 import {
   parseWorkbook,
@@ -126,7 +130,7 @@ const webOrigin = () =>
   process.env.WEB_ORIGIN ||
   process.env.RENDER_EXTERNAL_URL ||
   "http://localhost:5173";
-function actor(s: State, req: Request, allowSetup = false): Actor {
+function actor(s: State, req: Request, allowSetup = false, allowLegal = false): Actor {
   const session = s.sessions.find(
     (t) =>
       t.id === digest(req.cookies?.morowa_session || "") && t.expires > now(),
@@ -141,7 +145,32 @@ function actor(s: State, req: Request, allowSetup = false): Actor {
     throw new HttpException("Iniciá sesión para continuar.", 401);
   if (u.mustChange && !allowSetup)
     throw new HttpException("Completá el primer ingreso.", 403);
-  return { id: u.id, role: u.role, customerId: u.customerId };
+  const portal = u.role === "customer" || (session?.view === "portal" && !!u.customerId);
+  if (portal && !allowLegal) {
+    const customer = s.customers.find((c) => c.id === u.customerId);
+    if (!customer) throw new HttpException("Cuenta de clienta inexistente.", 403);
+    if (needsLegalAcceptance(s, customer))
+      throw new HttpException({ message: "Revisá y aceptá las bases actualizadas.", code: "TERMS_REQUIRED" }, 403);
+  }
+  return { id: u.id, role: portal ? "customer" : u.role, customerId: u.customerId };
+}
+function sessionDetails(s: State, u: User, view: "portal" | "panel" = "panel") {
+  const portal = u.role === "customer" || (view === "portal" && !!u.customerId);
+  const customer = portal
+    ? s.customers.find((item) => item.id === u.customerId)
+    : undefined;
+  return {
+    actor: { id: u.id, role: portal ? "customer" as const : u.role, customerId: u.customerId },
+    canSwitchView: u.role !== "customer" && !!u.customerId,
+    mustChange: u.mustChange,
+    legal: customer && needsLegalAcceptance(s, customer)
+      ? {
+          ...currentLegalVersion(s),
+          terms: s.config.terms,
+          privacy: s.config.privacy || "Política de prueba pendiente de aprobación.",
+        }
+      : null,
+  };
 }
 function cookie(res: Response, value: string) {
   res.cookie("morowa_session", value, {
@@ -256,9 +285,24 @@ class Api {
   }
   @Get("session") session(@Req() req: Request) {
     return store.tx((s) => {
-      const a = actor(s, req, true);
+      const a = actor(s, req, true, true);
       const u = s.users.find((u) => u.id === a.id)!;
-      return { actor: a, mustChange: u.mustChange, terms: s.config.terms };
+      const session = s.sessions.find((item) => item.id === digest(req.cookies?.morowa_session || ""));
+      return sessionDetails(s, u, session?.view);
+    });
+  }
+  @Post("session/view") switchView(@Body() body: any, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req, false, true);
+      const user = s.users.find((item) => item.id === a.id)!;
+      ensure(user.role !== "customer" && user.customerId, "Esta cuenta no tiene acceso al panel y al portal.");
+      ensure(body.view === "portal" || body.view === "panel", "Vista inválida.");
+      const customer = s.customers.find((item) => item.id === user.customerId);
+      ensure(customer && ["active", "blocked"].includes(customer.status), "La cuenta de clienta no está activa.");
+      const session = s.sessions.find((item) => item.id === digest(req.cookies?.morowa_session || ""));
+      ensure(session, "La sesión venció.");
+      session.view = body.view;
+      return sessionDetails(s, user, session.view);
     });
   }
   @Post("login") async login(
@@ -315,9 +359,7 @@ class Api {
       });
       return {
         raw,
-        actor: { id: u.id, role: u.role, customerId: u.customerId },
-        mustChange: u.mustChange,
-        terms: s.config.terms,
+        ...sessionDetails(s, u),
       };
     });
     if ("error" in result) throw new HttpException(result.error!, 401);
@@ -327,7 +369,7 @@ class Api {
   }
   @Post("activity") activity(@Req() req: Request) {
     return store.tx((s) => {
-      actor(s, req, true);
+      actor(s, req, true, true);
       const t = s.sessions.find(
         (t) => t.id === digest(req.cookies?.morowa_session || ""),
       );
@@ -345,6 +387,19 @@ class Api {
         (t) => t.id !== digest(req.cookies?.morowa_session || ""),
       );
       return { ok: true };
+    });
+  }
+  @Post("legal/accept") legalAccept(@Body() body: any, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req, false, true);
+      ensure(a.role === "customer" && a.customerId, "Solo una clienta puede aceptar sus bases.");
+      const customer = s.customers.find((item) => item.id === a.customerId);
+      ensure(customer, "Cuenta de clienta inexistente.");
+      ensure(needsLegalAcceptance(s, customer), "Las bases actuales ya fueron aceptadas.");
+      acceptUpdatedTerms(s, customer, body, now());
+      audit(s, a, "terms.accepted", customer.id, currentLegalVersion(s), now());
+      const user = s.users.find((item) => item.id === a.id)!;
+      return sessionDetails(s, user, "portal");
     });
   }
   @Get("public-config") publicConfig() {
@@ -543,9 +598,7 @@ class Api {
       });
       cookie(res, raw);
       return {
-        actor: { id: u.id, role: u.role, customerId: u.customerId },
-        mustChange: u.mustChange,
-        terms: s.config.terms,
+        ...sessionDetails(s, u),
       };
     });
   }
@@ -971,7 +1024,7 @@ class Api {
         id: id(),
         to: u.login,
         subject: "[PRUEBA] " + sample(t.title),
-        text: sample(t.body),
+        text: sample(t.body.replace(footer, "")) + (promotionalTemplate(b.key) ? footer : ""),
         status: "pending",
         attempts: 0,
         createdAt: now(),
@@ -1052,17 +1105,26 @@ class Api {
       ensure(a.role === "admin", "Solo administradora.");
       let u = s.users.find((u) => u.id === b.id && u.role !== "customer");
       let created = false;
+      let linked = false;
       ensure(!b.id || u, "Usuario inexistente.");
       if (!u) {
         const login = emailKey(b.email);
         const shared = login === "ventas";
-        ensure(
-          (shared || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login)) &&
-            !s.users.some((u) => u.login === login) &&
-            !s.customers.some((c) => c.email === login),
-          "Email o usuario inválido o duplicado.",
-        );
+        ensure(shared || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login), "Email o usuario inválido.");
         ensure(String(b.name || "").trim(), "Completá el nombre.");
+        const customer = shared ? undefined : customerForEmail(s, login);
+        const existing = s.users.filter((item) => item.login.toLowerCase() === login);
+        if (customer) {
+          ensure(customer.status === "active", "La clienta debe tener una cuenta activa para vincularla al equipo.");
+          ensure(existing.length === 1 && existing[0].role === "customer" && existing[0].customerId === customer.id && !existing[0].disabled && !existing[0].mustChange, "No se puede vincular esta cuenta; revisá sus credenciales.");
+          if (b.linkCustomer !== true) return { needsConfirmation: true, customerName: customer.name };
+          u = existing[0];
+          u.name = personName(b.name);
+          u.role = "seller";
+          linked = true;
+        } else {
+          ensure(existing.length === 0, "Email o usuario duplicado.");
+        }
         if (shared) {
           ensure(
             b.role !== "admin",
@@ -1075,7 +1137,8 @@ class Api {
             "La contraseña necesita al menos 8 caracteres y hasta 72 bytes.",
           );
         }
-        u = {
+        if (!u) {
+          u = {
           id: id(),
           name: personName(b.name),
           login,
@@ -1087,9 +1150,10 @@ class Api {
           mustChange: !shared,
           createdAt: now(),
           failures: 0,
-        };
-        s.users.push(u);
-        created = true;
+          };
+          s.users.push(u);
+          created = true;
+        }
       }
       if (b.role) {
         ensure(["admin", "seller"].includes(b.role), "Rol inválido.");
@@ -1127,7 +1191,7 @@ class Api {
         (t) => t.userId !== u!.id || u!.id === a.id,
       );
       let link;
-      if (b.invite || b.copyOnly) {
+      if ((b.invite || b.copyOnly) && !linked) {
         ensure(
           u.login !== "ventas",
           "El usuario ventas no recibe invitaciones por email.",
@@ -1142,7 +1206,7 @@ class Api {
         { role: u.role, disabled: u.disabled },
         now(),
       );
-      return { ok: true, link: b.copyOnly ? link : undefined };
+      return { ok: true, linked, link: b.copyOnly ? link : undefined };
     });
   }
   @Post("jobs/run") jobs(@Req() req: Request) {
@@ -1269,9 +1333,13 @@ async function main() {
   app.useGlobalFilters({
     catch(e: any, host: any) {
       const res = host.switchToHttp().getResponse() as Response;
+      const details = e instanceof HttpException ? e.getResponse() : undefined;
       res.status(e instanceof HttpException ? e.getStatus() : 400).json({
         message:
           e instanceof Error ? e.message : "No se pudo completar la operación.",
+        ...(details && typeof details === "object" && "code" in details && details.code === "TERMS_REQUIRED"
+          ? { code: "TERMS_REQUIRED" }
+          : {}),
       });
     },
   });

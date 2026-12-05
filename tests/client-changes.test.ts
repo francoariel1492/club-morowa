@@ -14,11 +14,16 @@ import {
   annul,
   publicView,
   notify,
+  template,
 } from "../apps/api/src/domain";
+import { footer } from "../apps/api/src/message-text";
 import {
   argentinaPhone,
   birthdayInput,
   acceptTerms,
+  acceptUpdatedTerms,
+  needsLegalAcceptance,
+  currentLegalVersion,
 } from "../apps/api/src/identity";
 import {
   extensionCommand,
@@ -46,6 +51,134 @@ test("normaliza teléfono argentino y cumpleaños real", () => {
   assert.equal(birthdayInput("2902"), "29/02");
   assert.throws(() => birthdayInput("31/02"));
   assert.throws(() => argentinaPhone("261", "123"));
+});
+test("una nueva versión legal exige aceptación sin alterar las preferencias promocionales", () => {
+  const { s, c } = fixture();
+  acceptTerms(s, c, { accepted: true, emailConsent: true, whatsappConsent: false }, now);
+  assert.equal(needsLegalAcceptance(s, c), false);
+  s.config.privacyVersion = days(now, 1);
+  assert.equal(needsLegalAcceptance(s, c), true);
+  const version = currentLegalVersion(s);
+  assert.throws(() => acceptUpdatedTerms(s, c, { ...version, accepted: false }, days(now, 2)), /Aceptá/);
+  assert.throws(() => acceptUpdatedTerms(s, c, { ...version, privacyVersion: "antigua", accepted: true }, days(now, 2)), /cambiaron/);
+  acceptUpdatedTerms(s, c, { ...version, accepted: true }, days(now, 2));
+  assert.equal(needsLegalAcceptance(s, c), false);
+  assert.equal(c.emailConsent, true);
+  assert.equal(c.whatsappConsent, false);
+  assert.equal(c.acceptedAt, days(now, 2));
+});
+test("una vendedora vinculada no registra sus propias compras ni canjes", () => {
+  const { s, c } = fixture();
+  const linkedSeller = { ...seller, customerId: c.id };
+  assert.throws(
+    () => execute(s, linkedSeller, "purchase.create", { customerId: c.id, pdv: "0001", number: "14", amount: 10000 }, now),
+    /Otra persona/,
+  );
+  const voucher = { ...s.config.catalog[0], customerId: c.id };
+  assert.throws(
+    () => execute(s, linkedSeller, "voucher.request", { customerId: c.id, catalogIndex: 0, accepted: true }, now),
+    /Otra persona/,
+  );
+  const giftVoucher = { id: "own-voucher", customerId: c.id, kind: "welcome" as const, amount: voucher.amount, cost: 0, min: 0, status: "available" as const, code: "MOR-TEST", expires: days(now, 10), allocations: [] };
+  s.vouchers.push(giftVoucher);
+  assert.throws(() => execute(s, linkedSeller, "voucher.redeem", { id: giftVoucher.id }, now), /Otra persona/);
+  assert.throws(
+    () => extensionCommand(s, linkedSeller, "ticket.submitStaff", { customerId: c.id }, now),
+    /Otra persona/,
+  );
+});
+test("una campaña envía el recordatorio una sola vez en el horario y respeta el consentimiento", () => {
+  const { s, c } = fixture();
+  c.emailConsent = true;
+  execute(s, admin, "campaign.save", {
+    name: "Campaña", body: "Hasta {hasta}", type: "notice",
+    from: "2026-11-15T03:00:00.000Z", to: "2026-11-20T02:59:59.000Z",
+    sendAt: now, reminderDays: 2, reminderTime: "09:00",
+  }, now);
+  daily(s, now);
+  assert.equal(s.messages.length, 1);
+  daily(s, "2026-11-17T11:59:00.000Z");
+  assert.equal(s.messages.length, 1);
+  daily(s, "2026-11-17T12:00:00.000Z");
+  daily(s, "2026-11-17T13:00:00.000Z");
+  assert.equal(s.messages.length, 2);
+  assert.equal(s.campaigns[0].reminderSent, true);
+  assert.deepEqual(s.campaigns[0].recipients, [c.id]);
+});
+test("una campaña solo con recordatorio no envía al inicio y descarta avisos vencidos", () => {
+  const { s, c } = fixture();
+  c.emailConsent = true;
+  execute(s, admin, "campaign.save", {
+    name: "Campaña", body: "Aviso", type: "notice", sendInitial: false,
+    from: "2026-11-15T03:00:00.000Z", to: "2026-11-20T02:59:59.000Z",
+    reminderDays: 2, reminderTime: "09:00",
+  }, now);
+  daily(s, now);
+  assert.equal(s.messages.length, 0);
+  c.emailConsent = false;
+  daily(s, "2026-11-17T12:00:00.000Z");
+  assert.equal(s.messages.length, 0);
+  c.emailConsent = true;
+  daily(s, "2026-11-18T12:00:00.000Z");
+  assert.equal(s.messages.length, 0);
+  assert.throws(() => execute(s, admin, "campaign.save", {
+    name: "Inválida", body: "Aviso", type: "notice", sendInitial: false,
+    from: "2026-11-15T03:00:00.000Z", to: "2026-11-20T02:59:59.000Z",
+  }, now), /al menos un aviso/);
+});
+test("una campaña reanudada cuando ambos avisos vencieron envía solo el más reciente", () => {
+  const { s, c } = fixture();
+  c.emailConsent = true;
+  execute(s, admin, "campaign.save", {
+    name: "Campaña", body: "Aviso", type: "notice",
+    from: "2026-11-15T03:00:00.000Z", to: "2026-11-20T02:59:59.000Z",
+    sendAt: now, reminderDays: 2, reminderTime: "09:00",
+  }, now);
+  daily(s, "2026-11-18T12:00:00.000Z");
+  daily(s, "2026-11-18T13:00:00.000Z");
+  assert.equal(s.messages.length, 1);
+  assert.equal(s.campaigns[0].sent, true);
+  assert.equal(s.campaigns[0].reminderSent, true);
+});
+test("los avisos de vencimiento esperan el horario configurado y no se duplican", () => {
+  const { s, c } = fixture();
+  c.emailConsent = true;
+  s.config.warnDays = 1;
+  s.config.voucherWarnDays = 1;
+  s.config.expiryTime = "09:00";
+  s.config.voucherExpiryTime = "09:00";
+  const expires = "2026-11-16T15:00:00.000Z";
+  s.lots.push({ id: "lot", customerId: c.id, issued: 10, remaining: 10, createdAt: now, expires });
+  s.vouchers.push({ id: "voucher", customerId: c.id, kind: "welcome", amount: 100, cost: 0, min: 0, status: "available", code: "MOR-TEST", expires, allocations: [] });
+  daily(s, "2026-11-15T11:59:00.000Z");
+  assert.equal(s.messages.length, 0);
+  daily(s, "2026-11-15T12:00:00.000Z");
+  daily(s, "2026-11-15T13:00:00.000Z");
+  assert.equal(s.messages.length, 2);
+  assert.throws(() => execute(s, admin, "config.save", { ...s.config, expiryTime: "25:00" }, now), /Horario de puntos/);
+});
+test("las plantillas promocionales agregan la baja al email sin mostrarla en el portal", () => {
+  const { s, c } = fixture();
+  c.emailConsent = true;
+  s.config.templates.expiry.body = "Tus puntos vencen pronto.";
+  template(s, c, "expiry", {}, now);
+  assert.equal(s.messages[0].body, "Tus puntos vencen pronto.");
+  assert.equal(s.outbox[0].text, "Tus puntos vencen pronto." + footer);
+});
+test("el regalo de cumpleaños se programa antes o el lunes de su semana sin duplicarse", () => {
+  for (const timing of ["before", "week"] as const) {
+    const { s, c } = fixture();
+    c.birthday = "20/11";
+    s.config.birthdayTiming = timing;
+    s.config.birthdayDaysBefore = 5;
+    s.config.birthdayHour = 9;
+    const scheduled = timing === "before" ? "2026-11-15T12:00:00.000Z" : "2026-11-16T12:00:00.000Z";
+    daily(s, new Date(Date.parse(scheduled) - 60000).toISOString());
+    assert.equal(s.vouchers.length, 0);
+    daily(s, scheduled);
+    daily(s, "2026-11-20T15:00:00.000Z");
+    assert.equal(s.vouchers.filter((v) => v.kind === "birthday").length, 1);
+  }
 });
 test("punto de venta predeterminado configurable y compatible con datos anteriores", () => {
   assert.equal(defaultPointOfSale(["0001", "0005"]), "0005");

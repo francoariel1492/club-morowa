@@ -1,6 +1,10 @@
-import { segment } from "./extensions";
+import { promotionAudience, promotionCount, segment } from "./extensions";
 import type { Submission } from "./extensions";
 import { randomUUID } from "node:crypto";
+import { purchaseTotals } from "./purchase-totals";
+import { argentinaPhone, birthdayInput, fullArgentinaPhone, personName } from "./identity";
+import { processAutomations, saveAutomation } from "./automations";
+import type { Automation, AutomationPosition } from "./automations";
 export type Role = "admin" | "seller" | "customer";
 export interface Actor {
   id: string;
@@ -21,16 +25,27 @@ export interface Customer {
   importId?: string;
   phone: string;
   email: string;
+  pendingEmailChange?: {
+    email: string;
+    previousEmail: string;
+    requestedAt: string;
+    requestedBy: string;
+  };
   birthday: string;
   ninox: string;
   status: "approval" | "pending" | "active" | "blocked" | "rejected";
   joined: string;
+  activatedAt?: string;
   acceptedAt?: string;
   emailConsent: boolean;
   whatsappConsent: boolean;
   preferences: string;
   notes: string;
-  account: { bands: number[]; updatedAt: string };
+  account: {
+    bands: number[];
+    updatedAt: string;
+    state?: "Activa" | "Vencida" | "Bloqueada";
+  };
 }
 export interface Lot {
   id: string;
@@ -81,6 +96,8 @@ export interface Purchase {
   reason?: string;
   pendingPoints?: number;
   deficit?: number;
+  multiplierCampaigns?: { id: string; name: string; multiplier: number }[];
+  basePoints?: number;
 }
 export interface Message {
   id: string;
@@ -90,6 +107,10 @@ export interface Message {
   tag: string;
   createdAt: string;
   readAt?: string;
+  source?: "automatic" | "manual" | "campaign";
+  templateKey?: string;
+  automationName?: string;
+  actorId?: string;
 }
 export interface Campaign {
   id: string;
@@ -99,6 +120,7 @@ export interface Campaign {
   multiplier: number;
   type?: "multiplier" | "notice" | "voucher" | "bonus";
   segment?: string;
+  customerId?: string;
   sendAt?: string;
   amount?: number;
   percent?: number;
@@ -110,6 +132,8 @@ export interface Campaign {
   paused: boolean;
   body: string;
   sent?: boolean;
+  finishedAt?: string;
+  actorId?: string;
 }
 export interface Audit {
   id: string;
@@ -131,6 +155,13 @@ export interface Outbox {
   providerStatusAt?: string;
   error?: string;
   nextAttempt?: string;
+  messageId?: string;
+  customerId?: string;
+  tag?: string;
+  templateKey?: string;
+  automationName?: string;
+  actorId?: string;
+  automationTest?: { fingerprint: string; actorId: string };
 }
 export interface User {
   id: string;
@@ -149,7 +180,25 @@ export interface User {
   lastInvite?: string;
   inviteCount?: number;
 }
+export interface InvitationBatch {
+  id: string;
+  actorId: string;
+  createdAt: string;
+  pendingIds: string[];
+  total: number;
+  queued: number;
+  skipped: number;
+  status: "running" | "completed" | "cancelled";
+  error?: string;
+}
 export interface Config {
+  barcodeImages?: Record<string, string>;
+  accountOverdueMinimum?: number;
+  accountChangeConfirmPercent?: number;
+  shopWhatsapp?: string;
+  whatsappActive?: string;
+  whatsappOverdue?: string;
+  whatsappBlocked?: string;
   privacy?: string;
   termsVersion?: string;
   privacyVersion?: string;
@@ -165,10 +214,12 @@ export interface Config {
   annulDays: number;
   staleDays: number;
   reinviteDays: number;
-  catalog: { amount: number; points: number; min: number; enabled?: boolean }[];
-  welcome: { amount: number; min: number; days: number };
-  birthday: { amount: number; min: number; days: number };
+  dailyInviteLimit?: number;
+  catalog: { amount: number; points: number; min: number; days?: number; enabled?: boolean; removed?: boolean }[];
+  welcome: { amount: number; min: number; days: number; enabled?: boolean };
+  birthday: { amount: number; min: number; days: number; enabled?: boolean };
   pdv: string[];
+  defaultPdv?: string;
   conditions: string;
   terms: string;
   templates: Record<
@@ -191,6 +242,9 @@ export interface State {
   campaigns: Campaign[];
   audit: Audit[];
   outbox: Outbox[];
+  invitationBatches: InvitationBatch[];
+  automations: Automation[];
+  automationPositions: AutomationPosition[];
   users: User[];
   sessions: {
     id: string;
@@ -230,9 +284,10 @@ export function ensure(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
 export const money = (n: number) => "$" + n.toLocaleString("es-AR");
-const footer =
+export const footer =
   " Si no querés recibir más mensajes del Club, desactivalos en Mi perfil > Mensajes o respondé BAJA.";
 export const defaultConfig: Config = {
+  accountOverdueMinimum: 0,
   privacy:
     "Política de privacidad de prueba. Pendiente de revisión y aprobación antes del lanzamiento.",
   termsVersion: "prueba-2026-11-15",
@@ -249,6 +304,7 @@ export const defaultConfig: Config = {
   annulDays: 7,
   staleDays: 7,
   reinviteDays: 3,
+  dailyInviteLimit: 50,
   catalog: [
     { amount: 5000, points: 200, min: 50000 },
     { amount: 10000, points: 400, min: 100000 },
@@ -257,6 +313,7 @@ export const defaultConfig: Config = {
   welcome: { amount: 2000, min: 50000, days: 30 },
   birthday: { amount: 10000, min: 100000, days: 15 },
   pdv: ["0001", "0005"],
+  defaultPdv: "0005",
   conditions:
     "Un voucher por compra. Compra mínima: {min}. Tenés {dias} días para usarlo. Si cancelás o vence la solicitud, los puntos vuelven a sus lotes con su vencimiento original: los que ya vencieron no se recuperan. No se canjea por efectivo ni se descuenta de la cuenta corriente.",
   terms:
@@ -306,6 +363,11 @@ export const defaultConfig: Config = {
       title: "Sumate al Club Morowa",
       body: "Entrá con este link, creá tu contraseña y aceptá las bases: {link}. Revisá spam o promociones.",
     },
+    teamActivation: {
+      enabled: true,
+      title: "Activá tu acceso al equipo de Club Morowa",
+      body: "Hola, {nombre}. Creá tu contraseña para entrar al panel desde {link}.",
+    },
   },
 };
 export const emptyState = (): State => ({
@@ -318,6 +380,9 @@ export const emptyState = (): State => ({
   campaigns: [],
   audit: [],
   outbox: [],
+  invitationBatches: [],
+  automations: [],
+  automationPositions: [],
   users: [],
   sessions: [],
   config: structuredClone(defaultConfig),
@@ -353,7 +418,15 @@ export function pointsFor(amount: number, cfg: Config, mult = 1) {
 }
 export function accountStatus(c: Customer) {
   if (!c.hasAccount) return "Sin cuenta corriente";
+  if (c.account.state) return c.account.state;
   return c.account.bands[4] > 0 ? "Vencida" : "Activa";
+}
+export function ensureAccountAllowed(c: Customer, a: Actor, override: unknown) {
+  if (!["Vencida", "Bloqueada"].includes(accountStatus(c))) return;
+  ensure(
+    a.role === "admin" && override === true,
+    "La cuenta corriente está vencida o bloqueada. Solo la administradora puede autorizar esta operación.",
+  );
 }
 export function notify(
   s: State,
@@ -363,16 +436,29 @@ export function notify(
   tag: string,
   now: string,
   email = true,
+  source: Message["source"] = "automatic",
+  options: { portal?: boolean; templateKey?: string; automationName?: string; actorId?: string } = {},
 ) {
-  s.messages.push({
-    id: id(),
-    customerId: c.id,
-    title,
-    body,
-    tag,
-    createdAt: now,
-  });
-  if (email && (c.emailConsent || tag === "service") && c.email)
+  const messageId = options.portal === false ? undefined : id();
+  if (messageId)
+    s.messages.push({
+      id: messageId,
+      customerId: c.id,
+      title,
+      body,
+      tag,
+      createdAt: now,
+      source,
+      templateKey: options.templateKey,
+      automationName: options.automationName,
+      actorId: options.actorId,
+    });
+  const sendEmail = !!(
+    email &&
+    (c.emailConsent || tag === "service") &&
+    c.email
+  );
+  if (sendEmail)
     s.outbox.push({
       id: id(),
       to: c.email,
@@ -381,7 +467,14 @@ export function notify(
       status: "pending",
       attempts: 0,
       createdAt: now,
+      messageId,
+      customerId: c.id,
+      tag,
+      templateKey: options.templateKey,
+      automationName: options.automationName,
+      actorId: options.actorId,
     });
+  return !!messageId || sendEmail;
 }
 export function template(
   s: State,
@@ -391,12 +484,12 @@ export function template(
   now: string,
 ) {
   const t = s.config.templates[key];
-  if (!t?.enabled) return;
+  if (!t?.enabled) return false;
   const fill = (text: string) =>
     text.replace(
       /\{(\w+)\}/g,
       (m, k) =>
-        (({ nombre: c.name.split(" ")[0], ...vars }) as Record<string, string>)[
+        (({ nombre: c.firstName || c.name.split(" ")[0], ...vars }) as Record<string, string>)[
           k
         ] ?? m,
     );
@@ -407,14 +500,19 @@ export function template(
     "recovery",
     "invite",
   ].includes(key);
-  notify(
+  if (!service && (!c.emailConsent || promotionCount(s, c.id, now) >= 4))
+    return false;
+  const body = fill(key === "welcome" ? t.body.replace(footer, "") : t.body);
+  return notify(
     s,
     c,
     fill(t.title),
-    fill(key === "welcome" ? t.body.replace(footer, "") : t.body),
+    service || body.includes(footer.trim()) ? body : body + footer,
     service ? "service" : key,
     now,
     t.channel !== "portal",
+    "automatic",
+    { portal: t.channel !== "email", templateKey: key },
   );
 }
 export function gift(
@@ -502,6 +600,7 @@ export function request(
     (v) => v.customerId === c.id && v.status === "requested",
   );
   let v: Voucher;
+  let requestDays = s.config.requestDays;
   if (input.voucherId) {
     const found = s.vouchers.find(
       (v) => v.id === input.voucherId && v.customerId === c.id,
@@ -518,9 +617,10 @@ export function request(
     ensure(Number.isInteger(input.catalogIndex), "Elegí un voucher.");
     const cat = s.config.catalog[input.catalogIndex!];
     ensure(
-      cat && cat.enabled !== false && cat.points > 0 && cat.amount > 0,
+      cat && cat.enabled !== false && !cat.removed && cat.points > 0 && cat.amount > 0,
       "Voucher inválido.",
     );
+    requestDays = cat.days ?? s.config.requestDays;
     const refundable =
       old?.allocations.reduce(
         (n, a) =>
@@ -542,7 +642,7 @@ export function request(
       min: cat.min,
       cost: cat.points,
       status: "available",
-      expires: days(now, s.config.requestDays),
+      expires: days(now, requestDays),
       createdAt: now,
       code: "MOR-" + id().slice(0, 8).toUpperCase(),
       allocations: [],
@@ -560,10 +660,29 @@ export function request(
   v.status = "requested";
   v.requestedAt = now;
   v.acceptedAt = now;
-  v.requestExpires = [v.expires, days(now, s.config.requestDays)].sort()[0];
+  v.requestExpires = [v.expires, days(now, requestDays)].sort()[0];
   return v;
 }
-export function purchase(s: State, a: Actor, input: any, now: string) {
+export function purchaseCampaigns(s: State, customerId: string, now: string) {
+  const applicable = s.campaigns.filter(
+    (campaign) =>
+      !campaign.paused &&
+      !campaign.finishedAt &&
+      campaign.multiplier > 1 &&
+      campaign.from <= now &&
+      campaign.to >= now &&
+      segment(s, campaign.segment || "all", now).some((c) => c.id === customerId),
+  );
+  const multiplier = Math.max(1, ...applicable.map((campaign) => campaign.multiplier));
+  return applicable.filter((campaign) => campaign.multiplier === multiplier);
+}
+export function purchase(
+  s: State,
+  a: Actor,
+  input: any,
+  now: string,
+  options: { allowBelowMinimum?: boolean } = {},
+) {
   const c = s.customers.find((c) => c.id === input.customerId);
   ensure(c, "Clienta inexistente.");
   ensure(
@@ -588,15 +707,16 @@ export function purchase(s: State, a: Actor, input: any, now: string) {
       ? `Este ticket ya fue cargado el ${new Date(duplicate.createdAt).toLocaleDateString("es-AR", { timeZone: "America/Argentina/Mendoza" })} para ${s.customers.find((x) => x.id === duplicate.customerId)?.name || "una clienta"}.`
       : "Ticket duplicado.",
   );
-  const amount = Number(input.amount);
+  const paid = Number(input.amount);
   ensure(
-    Number.isFinite(amount) &&
-      amount > 0 &&
-      amount <= 1e10 &&
-      Math.round(amount * 100) === amount * 100,
+    Number.isFinite(paid) &&
+      paid > 0 &&
+      paid <= 1e10 &&
+      Math.abs(Math.round(paid * 100) - paid * 100) < 1e-6,
     "Importe inválido (máximo dos decimales).",
   );
   let v: Voucher | undefined;
+  let alreadyRedeemed = false;
   if (input.catalogIndex !== undefined) {
     ensure(
       input.accepted === true,
@@ -613,13 +733,23 @@ export function purchase(s: State, a: Actor, input: any, now: string) {
     v = s.vouchers.find(
       (v) => v.id === input.voucherId && v.customerId === c.id,
     );
+    alreadyRedeemed = !!v && v.status === "redeemed" && !v.purchaseId;
     ensure(
       v &&
-        ["available", "requested"].includes(v.status) &&
-        v.expires > now &&
-        (!v.requestExpires || v.requestExpires > now),
+        (alreadyRedeemed ||
+          (["available", "requested"].includes(v.status) &&
+            v.expires > now &&
+            (!v.requestExpires || v.requestExpires > now))),
       "Voucher no disponible.",
     );
+    if (alreadyRedeemed)
+      ensure(
+        !s.submissions.some(
+          (t) =>
+            t.voucherId === v!.id && ["pending", "more"].includes(t.status),
+        ),
+        "El voucher está asociado a un ticket en revisión.",
+      );
   }
   if (v) {
     ensure(c.status === "active", "Esta cuenta no puede canjear.");
@@ -628,38 +758,34 @@ export function purchase(s: State, a: Actor, input: any, now: string) {
         timeZone: "America/Argentina/Mendoza",
       }).format(new Date(d));
     ensure(
-      s.vouchers.filter(
-        (x) =>
-          x.customerId === c.id &&
-          x.status === "redeemed" &&
-          x.redeemedAt &&
-          day(x.redeemedAt) === day(now),
-      ).length < (s.config.dailyVoucherLimit ?? 1),
+      alreadyRedeemed ||
+        s.vouchers.filter(
+          (x) =>
+            x.customerId === c.id &&
+            x.status === "redeemed" &&
+            x.redeemedAt &&
+            day(x.redeemedAt) === day(now),
+        ).length < (s.config.dailyVoucherLimit ?? 1),
       "Ya se usó el máximo de vouchers permitido hoy.",
     );
-    ensure(amount >= v.min, "La compra no alcanza el mínimo del voucher.");
     ensure(
-      v.percent ? v.percent > 0 && v.percent < 100 : v.amount < amount,
-      "El descuento debe ser menor al importe.",
+      v.percent ? v.percent > 0 && v.percent < 100 : v.amount > 0,
+      "El descuento del voucher es inválido.",
     );
-    v.direct = v.direct || v.status !== "requested";
+    if (!alreadyRedeemed) v.direct = v.direct || v.status !== "requested";
   }
-  const discount = v?.percent
-    ? Math.round(amount * v.percent) / 100
-    : v?.amount || 0;
-  const paid = amount - discount;
-  const mult = Math.max(
-    1,
-    ...s.campaigns
-      .filter(
-        (campaign) =>
-          !campaign.paused &&
-          campaign.from <= now &&
-          campaign.to >= now &&
-          segment(s, campaign.segment || "all", now).some((x) => x.id === c.id),
-      )
-      .map((c) => c.multiplier),
-  );
+  const { amount } = purchaseTotals(paid, v);
+  ensure(amount <= 1e10, "Importe inválido.");
+  if (v)
+    ensure(
+      amount >= v.min ||
+        (alreadyRedeemed &&
+          options.allowBelowMinimum === true &&
+          a.role === "admin"),
+      "La compra no alcanza el mínimo del voucher.",
+    );
+  const campaigns = purchaseCampaigns(s, c.id, now);
+  const mult = campaigns[0]?.multiplier || 1;
   const points = c.status === "active" ? pointsFor(paid, s.config, mult) : 0;
   const p: Purchase = {
     id: id(),
@@ -668,6 +794,10 @@ export function purchase(s: State, a: Actor, input: any, now: string) {
     amount,
     paid,
     points,
+    ...(campaigns.length ? {
+      multiplierCampaigns: campaigns.map(({ id, name, multiplier }) => ({ id, name, multiplier })),
+      basePoints: c.status === "active" ? pointsFor(paid, s.config) : 0,
+    } : {}),
     pendingPoints: ["pending", "approval"].includes(c.status)
       ? pointsFor(paid, s.config, mult)
       : undefined,
@@ -690,8 +820,10 @@ export function purchase(s: State, a: Actor, input: any, now: string) {
   if (v) {
     v.status = "redeemed";
     v.purchaseId = p.id;
-    v.redeemedBy = a.id;
-    v.redeemedAt = now;
+    if (!alreadyRedeemed) {
+      v.redeemedBy = a.id;
+      v.redeemedAt = now;
+    }
   }
   return p;
 }
@@ -757,9 +889,14 @@ export function annul(
 }
 export function daily(s: State, now: string) {
   for (const v of s.vouchers) {
-    if (v.status === "requested" && (v.requestExpires || v.expires) <= now)
+    if (v.status === "requested" && (v.requestExpires || v.expires) <= now) {
       cancel(s, v, now);
-    if (v.expires <= now && v.status === "available") v.status = "expired";
+      audit(s, { id: "system", role: "admin" }, "voucher.request_expired", v.customerId, { voucherId: v.id }, now);
+    }
+    if (v.expires <= now && v.status === "available") {
+      v.status = "expired";
+      audit(s, { id: "system", role: "admin" }, "voucher.expired", v.customerId, { voucherId: v.id }, now);
+    }
   }
   for (const v of s.vouchers.filter(
     (v) =>
@@ -770,19 +907,21 @@ export function daily(s: State, now: string) {
   )) {
     const c = s.customers.find((c) => c.id === v.customerId);
     if (c?.status === "active") {
-      template(
-        s,
-        c,
-        "voucherExpiry",
-        {
-          codigo: v.code,
-          fecha: new Date(v.expires).toLocaleDateString("es-AR", {
-            timeZone: "America/Argentina/Mendoza",
-          }),
-        },
-        now,
-      );
-      v.warned = true;
+      if (
+        template(
+          s,
+          c,
+          "voucherExpiry",
+          {
+            codigo: v.code,
+            fecha: new Date(v.expires).toLocaleDateString("es-AR", {
+              timeZone: "America/Argentina/Mendoza",
+            }),
+          },
+          now,
+        )
+      )
+        v.warned = true;
     }
   }
   for (const l of s.lots) {
@@ -796,19 +935,21 @@ export function daily(s: State, now: string) {
     ) {
       const c = s.customers.find((c) => c.id === l.customerId);
       if (c?.status === "active") {
-        template(
-          s,
-          c,
-          "expiry",
-          {
-            puntos: String(l.remaining),
-            fecha: new Date(l.expires).toLocaleDateString("es-AR", {
-              timeZone: "America/Argentina/Mendoza",
-            }),
-          },
-          now,
-        );
-        l.warned7 = true;
+        if (
+          template(
+            s,
+            c,
+            "expiry",
+            {
+              puntos: String(l.remaining),
+              fecha: new Date(l.expires).toLocaleDateString("es-AR", {
+                timeZone: "America/Argentina/Mendoza",
+              }),
+            },
+            now,
+          )
+        )
+          l.warned7 = true;
       }
     }
     if (l.expires <= now && !l.expired) {
@@ -830,17 +971,19 @@ export function daily(s: State, now: string) {
     ) {
       const c = s.customers.find((c) => c.id === l.customerId);
       if (c?.status === "active") {
-        template(
-          s,
-          c,
-          "expiry",
-          {
-            puntos: String(l.remaining),
-            fecha: new Date(l.expires).toLocaleDateString("es-AR"),
-          },
-          now,
-        );
-        l.warned = true;
+        if (
+          template(
+            s,
+            c,
+            "expiry",
+            {
+              puntos: String(l.remaining),
+              fecha: new Date(l.expires).toLocaleDateString("es-AR"),
+            },
+            now,
+          )
+        )
+          l.warned = true;
       }
     }
   }
@@ -859,6 +1002,7 @@ export function daily(s: State, now: string) {
     (c) => c.status === "active" && c.birthday === dm,
   )) {
     if (
+      s.config.birthday.enabled !== false &&
       Number(hour) >= (s.config.birthdayHour ?? 9) &&
       !s.audit.some(
         (e) =>
@@ -882,20 +1026,17 @@ export function daily(s: State, now: string) {
     if (
       !campaign.sent &&
       !campaign.paused &&
+      !campaign.finishedAt &&
       (campaign.sendAt || campaign.from) <= now &&
-      campaign.to >= now
+      (campaign.manual || campaign.to >= now)
     ) {
       campaign.recipients = [];
-      for (const c of segment(s, campaign.segment || "all", now)) {
-        if (
-          s.messages.filter(
-            (m) =>
-              m.customerId === c.id &&
-              ["campaign", "notice"].includes(m.tag) &&
-              m.createdAt.slice(0, 7) === now.slice(0, 7),
-          ).length >= 4
-        )
-          continue;
+      for (const c of promotionAudience(
+        s,
+        campaign.segment || "all",
+        now,
+        campaign.customerId,
+      ).recipients) {
         const body = campaign.body
           .replace(/\{nombre\}/g, c.firstName || c.name)
           .replace(
@@ -917,6 +1058,9 @@ export function daily(s: State, now: string) {
           body + footer,
           campaign.manual ? "notice" : "campaign",
           now,
+          true,
+          campaign.manual ? "manual" : "campaign",
+          { actorId: campaign.actorId },
         );
         campaign.recipients.push(c.id);
       }
@@ -924,7 +1068,7 @@ export function daily(s: State, now: string) {
     }
   }
   for (const campaign of s.campaigns.filter(
-    (c) => !c.benefitsIssued && !c.paused && c.from <= now && c.to >= now,
+    (c) => !c.benefitsIssued && !c.paused && !c.finishedAt && c.from <= now && c.to >= now,
   )) {
     for (const c of segment(s, campaign.segment || "all", now)) {
       if (campaign.type === "voucher")
@@ -955,6 +1099,7 @@ export function daily(s: State, now: string) {
     }
     campaign.benefitsIssued = true;
   }
+  processAutomations(s, now);
   s.sessions = s.sessions.filter((x) => x.expires > now);
 }
 export function newCustomer(
@@ -1033,11 +1178,17 @@ export function execute(
     "points.adjust",
     "config.save",
     "campaign.save",
+    "campaign.finish",
+    "automation.save",
+    "automation.delete",
     "registration.approve",
     "registration.reject",
     "account.update",
+    "account.state",
     "account.toggle",
     "customer.email",
+    "customer.email.approve",
+    "customer.email.reject",
     "annul.approve",
     "annul.reject",
   ];
@@ -1047,10 +1198,14 @@ export function execute(
     "purchase.create",
     "purchase.annul",
     "customer.create",
+    "customer.details",
+    "customer.email.request",
     "registration.approve",
     "registration.reject",
     "account.update",
     "voucher.cancel",
+    "voucher.redeem",
+    "voucher.redemption_cancel",
   ];
   ensure(
     a.role !== "customer" || ![...admin, ...staff].includes(action),
@@ -1063,9 +1218,11 @@ export function execute(
   const cid = a.role === "customer" ? a.customerId : input.customerId;
   const c = s.customers.find((c) => c.id === cid);
   let result: any = { ok: true };
+  let detailFields: string[] | undefined;
   switch (action) {
     case "voucher.request":
       ensure(c, "Clienta inexistente.");
+      ensureAccountAllowed(c, a, input.authorizeAccount);
       result = request(s, c, input, now);
       if (a.role !== "customer")
         notify(
@@ -1087,7 +1244,73 @@ export function execute(
       cancel(s, v, now);
       break;
     }
+    case "voucher.redeem": {
+      const v = s.vouchers.find((voucher) => voucher.id === input.id);
+      ensure(v, "Voucher inexistente.");
+      const customer = s.customers.find((item) => item.id === v.customerId);
+      ensure(customer?.status === "active", "La cuenta no puede canjear.");
+      ensureAccountAllowed(customer, a, input.authorizeAccount);
+      ensure(
+        ["available", "requested"].includes(v.status) &&
+          v.expires > now &&
+          (!v.requestExpires || v.requestExpires > now),
+        "Voucher vencido o no disponible.",
+      );
+      const day = (date: string) =>
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: "America/Argentina/Mendoza",
+        }).format(new Date(date));
+      ensure(
+        s.vouchers.filter(
+          (item) =>
+            item.customerId === customer.id &&
+            item.status === "redeemed" &&
+            item.redeemedAt &&
+            day(item.redeemedAt) === day(now),
+        ).length < (s.config.dailyVoucherLimit ?? 1),
+        "Ya se usó el máximo de vouchers permitido hoy.",
+      );
+      v.direct = v.status !== "requested";
+      v.status = "redeemed";
+      v.redeemedAt = now;
+      v.redeemedBy = a.id;
+      result = v;
+      break;
+    }
+    case "voucher.redemption_cancel": {
+      ensure(
+        a.role === "admin",
+        "Solo la administradora puede anular el canje.",
+      );
+      const v = s.vouchers.find((voucher) => voucher.id === input.id);
+      ensure(
+        v?.status === "redeemed" && !v.purchaseId && v.redeemedAt,
+        "El canje no se puede anular.",
+      );
+      ensure(
+        Date.parse(now) - Date.parse(v.redeemedAt) <=
+          s.config.annulDays * 86400000,
+        "Fuera del plazo para anular el canje.",
+      );
+      ensure(
+        !s.submissions.some(
+          (t) => t.voucherId === v.id && ["pending", "more"].includes(t.status),
+        ),
+        "Primero resolvé el ticket pendiente.",
+      );
+      if (v.expires > now) v.status = "available";
+      else {
+        v.status = "requested";
+        cancel(s, v, now);
+      }
+      v.redeemedAt = undefined;
+      v.redeemedBy = undefined;
+      v.requestExpires = undefined;
+      break;
+    }
     case "purchase.create":
+      ensure(c, "Clienta inexistente.");
+      ensureAccountAllowed(c, a, input.authorizeAccount);
       result = purchase(s, a, input, now);
       break;
     case "purchase.annul":
@@ -1112,9 +1335,17 @@ export function execute(
       p.status = "active";
       break;
     }
-    case "customer.create":
+    case "customer.create": {
+      const email = String(input.email || "")
+        .trim()
+        .toLowerCase();
+      const existing = email
+        ? s.customers.find((customer) => customer.email.toLowerCase() === email)
+        : undefined;
+      ensure(!existing, `El email ya pertenece a ${existing?.name}.`);
       result = newCustomer(s, input, now);
       break;
+    }
     case "registration.approve":
       ensure(c?.status === "approval", "El registro ya se resolvió.");
       c.hasAccount = input.hasAccount === true;
@@ -1138,6 +1369,16 @@ export function execute(
     case "account.toggle":
       ensure(c, "Clienta inexistente.");
       c.hasAccount = input.enabled === true;
+      break;
+    case "account.state":
+      ensure(c?.hasAccount, "La clienta no tiene cuenta corriente habilitada.");
+      ensure(
+        ["Activa", "Vencida", "Bloqueada"].includes(input.state),
+        "Estado de cuenta corriente inválido.",
+      );
+      if (accountStatus(c) !== input.state)
+        audit(s, a, "account.state_changed", c.id, { from: accountStatus(c), to: input.state }, now);
+      c.account.state = input.state;
       break;
     case "account.requested":
       ensure(c, "Clienta inexistente.");
@@ -1165,17 +1406,81 @@ export function execute(
       }
       break;
     }
-    case "account.update":
+    case "customer.email.request": {
+      ensure(c, "Clienta inexistente.");
+      const email = String(input.email || "").trim().toLowerCase();
+      ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "Email inválido.");
+      ensure(email !== c.email.toLowerCase(), "El email no cambió.");
+      ensure(!c.pendingEmailChange, "Ya hay una solicitud de cambio de email pendiente.");
+      ensure(
+        !s.customers.some((x) => x.id !== c.id && x.email.toLowerCase() === email) &&
+          !s.users.some((u) => u.customerId !== c.id && u.login.toLowerCase() === email),
+        "El email ya está en uso.",
+      );
+      c.pendingEmailChange = { email, previousEmail: c.email, requestedAt: now, requestedBy: a.id };
+      break;
+    }
+    case "customer.email.approve": {
+      ensure(c?.pendingEmailChange, "No hay una solicitud pendiente.");
+      const pending = c.pendingEmailChange;
+      ensure(c.email === pending.previousEmail, "El email actual cambió; rechazá esta solicitud y pedí una nueva.");
+      ensure(
+        !s.customers.some((x) => x.id !== c.id && x.email.toLowerCase() === pending.email) &&
+          !s.users.some((u) => u.customerId !== c.id && u.login.toLowerCase() === pending.email),
+        "El email solicitado ya está en uso.",
+      );
+      c.email = pending.email;
+      const u = s.users.find((user) => user.customerId === c.id);
+      if (u) {
+        u.login = pending.email;
+        u.tokenHash = undefined;
+        u.tokenExpires = undefined;
+        s.sessions = s.sessions.filter((session) => session.userId !== u.id);
+      }
+      delete c.pendingEmailChange;
+      break;
+    }
+    case "customer.email.reject":
+      ensure(c?.pendingEmailChange, "No hay una solicitud pendiente.");
+      delete c.pendingEmailChange;
+      break;
+    case "customer.details": {
+      ensure(c, "Clienta inexistente.");
+      const firstName = personName(input.firstName);
+      const lastName = personName(input.lastName);
+      ensure(firstName.length >= 2 && firstName.length <= 100 && lastName.length >= 2 && lastName.length <= 100, "Completá nombre y apellido.");
+      const rawPhone = String(input.phone || "").trim();
+      const phone = rawPhone === c.phone ? c.phone : rawPhone ? fullArgentinaPhone(rawPhone) : "";
+      const birthday = input.birthday ? birthdayInput(input.birthday) : "";
+      const ninox = String(input.ninox || "").trim();
+      ensure(ninox.length <= 200, "El nombre en Ninox es demasiado largo.");
+      detailFields = [
+        ...(firstName !== c.firstName || lastName !== c.lastName ? ["Nombre y apellido"] : []),
+        ...(phone !== (c.phone || "") ? ["Celular"] : []),
+        ...(birthday !== (c.birthday || "") ? ["Cumpleaños"] : []),
+        ...(ninox !== (c.ninox || "") ? ["Nombre en Ninox"] : []),
+      ];
+      Object.assign(c, { firstName, lastName, name: `${lastName}, ${firstName}`, phone, birthday, ninox });
+      break;
+    }
+    case "account.update": {
       ensure(c, "Clienta inexistente.");
       ensure(c.hasAccount, "La clienta no tiene cuenta corriente habilitada.");
+      const currentState = accountStatus(c);
+      ensure(currentState !== "Sin cuenta corriente", "Cuenta inexistente.");
       ensure(
         Array.isArray(input.bands) &&
           input.bands.length === 5 &&
           input.bands.every((x: any) => Number.isFinite(x) && x >= 0),
         "Tramos inválidos.",
       );
-      c.account = { bands: input.bands, updatedAt: now };
+      c.account = {
+        bands: input.bands,
+        updatedAt: now,
+        state: currentState,
+      };
       break;
+    }
     case "customer.block":
       ensure(
         c && ["active", "blocked"].includes(c.status),
@@ -1220,9 +1525,9 @@ export function execute(
       break;
     case "profile.save":
       ensure(c, "Clienta inexistente.");
-      validateBirthday(String(input.birthday || ""));
-      c.birthday = String(input.birthday || "");
-      c.preferences = String(input.preferences || "").slice(0, 1000);
+      ensure(a.role === "customer", "Solo la clienta puede editar su perfil.");
+      if (input.area || input.phone)
+        c.phone = argentinaPhone(input.area, input.phone);
       c.emailConsent = input.emailConsent === true;
       c.whatsappConsent = input.whatsappConsent === true;
       break;
@@ -1239,32 +1544,29 @@ export function execute(
         String(input.title || "").trim() && String(input.body || "").trim(),
         "Completá título y mensaje.",
       );
-      for (const recipient of s.customers.filter(
-        (c) =>
-          c.status === "active" &&
-          (!input.customerId || c.id === input.customerId),
+      for (const recipient of promotionAudience(
+        s,
+        "all",
+        now,
+      ).recipients.filter(
+        (c) => !input.customerId || c.id === input.customerId,
       ))
-        if (
-          s.messages.filter(
-            (m) =>
-              m.customerId === recipient.id &&
-              ["notice", "campaign"].includes(m.tag) &&
-              m.createdAt.slice(0, 7) === now.slice(0, 7),
-          ).length < 4
-        )
-          notify(
-            s,
-            recipient,
-            input.title,
-            input.body,
-            "notice",
-            now,
-            input.email === true,
-          );
+        notify(
+          s,
+          recipient,
+          input.title,
+          input.body,
+          "notice",
+          now,
+          input.email === true,
+          "manual",
+          { actorId: a.id },
+        );
       break;
     case "campaign.save": {
       const type = input.type || "multiplier",
         old = s.campaigns.find((x) => x.id === input.id);
+      ensure(!old?.finishedAt, "Una campaña finalizada no se puede modificar; duplicala.");
       ensure(
         ["multiplier", "notice", "voucher", "bonus"].includes(type),
         "Tipo de campaña inválido.",
@@ -1315,7 +1617,23 @@ export function execute(
         manual: input.manual === true,
       };
       if (old) Object.assign(old, patch);
-      else s.campaigns.push({ id: id(), ...patch } as Campaign);
+      else s.campaigns.push({ id: id(), ...patch, actorId: a.id } as Campaign);
+      break;
+    }
+    case "campaign.finish": {
+      const campaign = s.campaigns.find((item) => item.id === input.id);
+      ensure(campaign && !campaign.finishedAt, "La campaña ya está finalizada o no existe.");
+      campaign.finishedAt = now;
+      break;
+    }
+    case "automation.save":
+      result = saveAutomation(s, a, input, now);
+      break;
+    case "automation.delete": {
+      const rule = s.automations.find((item) => item.id === input.id);
+      ensure(rule, "Mensaje automático inexistente.");
+      s.automations = s.automations.filter((item) => item.id !== rule.id);
+      s.automationPositions = s.automationPositions.filter((item) => item.automationId !== rule.id);
       break;
     }
     case "config.save": {
@@ -1346,7 +1664,11 @@ export function execute(
               x.points > 0 &&
               Number.isFinite(x.amount) &&
               x.amount > 0 &&
-              x.min > x.amount,
+              x.min > x.amount &&
+              (x.days === undefined || (Number.isInteger(x.days) && x.days > 0 && x.days < 10000)) &&
+              (x.enabled === undefined || typeof x.enabled === "boolean") &&
+              (x.removed === undefined || typeof x.removed === "boolean") &&
+              (!x.removed || x.enabled === false),
           ),
         "Catálogo inválido.",
       );
@@ -1356,6 +1678,10 @@ export function execute(
           cfg.pdv.every((x) => /^\d{4}$/.test(x)),
         "Puntos de venta inválidos.",
       );
+      ensure(
+        !cfg.defaultPdv || cfg.pdv.includes(cfg.defaultPdv),
+        "El punto de venta predeterminado debe estar en la lista.",
+      );
       for (const k of ["welcome", "birthday"] as const)
         ensure(
           cfg[k] &&
@@ -1363,7 +1689,8 @@ export function execute(
             cfg[k].amount > 0 &&
             cfg[k].min > cfg[k].amount &&
             Number.isInteger(cfg[k].days) &&
-            cfg[k].days > 0,
+            cfg[k].days > 0 &&
+            (cfg[k].enabled === undefined || typeof cfg[k].enabled === "boolean"),
           "Regalo inválido.",
         );
       ensure(
@@ -1373,7 +1700,10 @@ export function execute(
           cfg.terms.length > 0,
         "Completá las condiciones.",
       );
-      for (const k of ["welcome", "birthday", "expiry", "invite"])
+      for (const k of [
+        "welcome", "birthday", "expiry", "invite", "voucherExpiry",
+        "purchaseApproved", "purchaseRejected", "recovery", "teamActivation",
+      ])
         ensure(
           cfg.templates?.[k] &&
             typeof cfg.templates[k].title === "string" &&
@@ -1381,10 +1711,81 @@ export function execute(
             typeof cfg.templates[k].enabled === "boolean",
           "Plantillas inválidas.",
         );
+      for (const k of ["invite", "recovery", "teamActivation"])
+        ensure(
+          cfg.templates[k].body.includes("{link}"),
+          "Las plantillas de acceso deben contener {link}.",
+        );
+      for (const k of ["invite", "recovery", "teamActivation"])
+        ensure(
+          !cfg.templates[k].title.includes("{link}"),
+          "El enlace de acceso no puede ir en el título.",
+        );
+      ensure(
+        Number.isInteger(cfg.dailyInviteLimit ?? 50) &&
+          (cfg.dailyInviteLimit ?? 50) >= 1 &&
+          (cfg.dailyInviteLimit ?? 50) <= 50,
+        "La tanda diaria debe ser de 1 a 50 invitaciones.",
+      );
       ensure(
         Number.isInteger(cfg.dailyVoucherLimit ?? 1) &&
           (cfg.dailyVoucherLimit ?? 1) > 0,
         "Límite diario inválido.",
+      );
+      ensure(
+        Number.isFinite(cfg.accountOverdueMinimum ?? 0) &&
+          (cfg.accountOverdueMinimum ?? 0) >= 0,
+        "El mínimo para cuenta vencida debe ser un monto válido.",
+      );
+      ensure(
+        Number.isFinite(cfg.accountChangeConfirmPercent ?? 100 / 3) &&
+          (cfg.accountChangeConfirmPercent ?? 100 / 3) >= 0 &&
+          (cfg.accountChangeConfirmPercent ?? 100 / 3) <= 100,
+        "El porcentaje de confirmación debe estar entre 0 y 100.",
+      );
+      if (cfg.barcodeImages !== undefined) {
+        ensure(
+          cfg.barcodeImages &&
+            typeof cfg.barcodeImages === "object" &&
+            !Array.isArray(cfg.barcodeImages) &&
+            Object.keys(cfg.barcodeImages).length <= 50 &&
+            Object.values(cfg.barcodeImages).every(
+              (image) => typeof image === "string",
+            ) &&
+            Object.values(cfg.barcodeImages).reduce(
+              (total, image) => total + image.length,
+              0,
+            ) <= 3_000_000,
+          "Imágenes de códigos inválidas.",
+        );
+        for (const [amount, image] of Object.entries(cfg.barcodeImages)) {
+          ensure(
+            /^\d+(?:\.\d{1,2})?$/.test(amount) &&
+              typeof image === "string" &&
+              image.length <= 700000 &&
+              /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(
+                image,
+              ),
+            "Imagen de código inválida.",
+          );
+          const bytes = Buffer.from(image.split(",")[1], "base64");
+          ensure(
+            bytes.length > 12 &&
+              ((bytes[0] === 0xff && bytes[1] === 0xd8) ||
+                bytes
+                  .subarray(0, 8)
+                  .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+                (bytes.toString("ascii", 0, 4) === "RIFF" &&
+                  bytes.toString("ascii", 8, 12) === "WEBP")),
+            "La imagen del código no es válida.",
+          );
+        }
+      }
+      ensure(
+        cfg.shopWhatsapp === undefined ||
+          cfg.shopWhatsapp === "" ||
+          /^\d{10,15}$/.test(cfg.shopWhatsapp),
+        "Ingresá el WhatsApp del local con código de país y solo números.",
       );
       if (cfg.terms !== s.config.terms) cfg.termsVersion = now;
       if (cfg.privacy !== s.config.privacy) cfg.privacyVersion = now;
@@ -1394,7 +1795,31 @@ export function execute(
     default:
       throw new Error("Operación desconocida.");
   }
-  audit(s, a, action, cid || input.id || "", input, now);
+  const history =
+    action === "purchase.create"
+      ? { purchaseId: result.id, customerId: result.customerId, paid: result.paid, points: result.points, ticket: result.ticket, multiplierCampaigns: result.multiplierCampaigns }
+      : action === "customer.create"
+        ? { customerId: result.id }
+        : action === "customer.details"
+          ? { customerId: cid, fields: detailFields }
+        : ["purchase.annul", "annul.approve", "annul.reject"].includes(action)
+          ? (() => {
+              const p = s.purchases.find((item) => item.id === input.id);
+              return p ? { customerId: p.customerId, purchaseId: p.id, ticket: p.ticket, status: p.status, paid: p.paid, points: p.points } : undefined;
+            })()
+          : undefined;
+  const auditInput = { ...input };
+  delete auditInput.history;
+  audit(
+    s,
+    a,
+    action,
+    action === "automation.save" || action === "customer.create" ? result.id : cid || input.id || "",
+    action === "config.save" && input.barcodeImages
+      ? { ...auditInput, barcodeImages: Object.keys(input.barcodeImages) }
+      : history ? { ...auditInput, history } : auditInput,
+    now,
+  );
   return result;
 }
 export function publicView(s: State, a: Actor, now: string) {
@@ -1402,10 +1827,10 @@ export function publicView(s: State, a: Actor, now: string) {
   const customers = s.customers
     .filter((c) => staff || c.id === a.customerId)
     .map((c) => {
-      const { dni, account, notes, ...rest } = c;
+      const { dni, account, notes, pendingEmailChange, ...rest } = c;
       return {
         ...rest,
-        ...(staff ? { notes } : {}),
+        ...(staff ? { notes, pendingEmailChange } : {}),
         account: staff ? account : { updatedAt: account.updatedAt },
         accountStatus: accountStatus(c),
         points: balance(s, c.id, now),
@@ -1436,22 +1861,31 @@ export function publicView(s: State, a: Actor, now: string) {
     lots: s.lots.filter(mine),
     purchases: s.purchases.filter(mine),
     vouchers: s.vouchers.filter(mine),
-    messages: s.messages.filter(mine).map((message) => ({
+    messages: s.messages.filter(mine).map(({ automationName, actorId, ...message }) => ({
       ...message,
+      ...(staff ? { automationName, actorId } : {}),
       body: message.body.replace(
         /\/#activar\/[a-f0-9]{64}/gi,
         "/#activar/[enlace privado]",
       ),
     })),
     campaigns: staff ? s.campaigns : [],
+    automations: a.role === "admin" ? s.automations : [],
+    activeCampaign: !staff && a.customerId
+      ? purchaseCampaigns(s, a.customerId, now).map(({ name, multiplier, to }) => ({ name, multiplier, to }))
+      : [],
     config: staff
       ? s.config
       : {
           pdv: s.config.pdv,
+          defaultPdv: s.config.defaultPdv,
           catalog: s.config.catalog,
           conditions: s.config.conditions,
           terms: s.config.terms,
           requestDays: s.config.requestDays,
+          whatsappActive: s.config.whatsappActive,
+          whatsappOverdue: s.config.whatsappOverdue,
+          whatsappBlocked: s.config.whatsappBlocked,
         },
     audit: a.role === "admin" ? s.audit.slice(-500).reverse() : [],
     outbox:
@@ -1466,10 +1900,12 @@ export function publicView(s: State, a: Actor, now: string) {
 }
 
 export function activateCustomer(s: State, c: Customer, now: string) {
+  const wasActive = c.status === "active";
   c.status = "active";
+  if (!wasActive && !c.activatedAt) c.activatedAt = now;
   const u = s.users.find((u) => u.customerId === c.id);
   if (u) u.mustChange = false;
-  if (!s.vouchers.some((v) => v.customerId === c.id && v.kind === "welcome"))
+  if (!wasActive && s.config.welcome.enabled !== false && !s.vouchers.some((v) => v.customerId === c.id && v.kind === "welcome"))
     gift(s, c, "welcome", now);
   for (const p of s.purchases.filter(
     (p) => p.customerId === c.id && p.pendingPoints && p.status === "active",

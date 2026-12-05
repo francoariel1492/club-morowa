@@ -1,4 +1,5 @@
 import { ensure, digits, State, Customer, validateBirthday } from "./domain";
+import { parsePhoneNumberFromString } from "libphonenumber-js/max";
 export const emailKey = (value: unknown) =>
   String(value || "")
     .trim()
@@ -32,6 +33,16 @@ export function argentinaPhone(area: unknown, number: unknown) {
     "El código de área y celular deben sumar 10 dígitos, sin 0 ni 15.",
   );
   return "549" + a + n;
+}
+export function fullArgentinaPhone(value: string) {
+  ensure(/^[+\d\s()-]+$/.test(value), "Revisá el celular y su código de área.");
+  const parsed = parsePhoneNumberFromString(value, "AR");
+  ensure(parsed?.country === "AR" && parsed.isValid(), "No se pudo determinar el código de área del celular.");
+  const mobile = parsed.number.startsWith("+549")
+    ? parsed
+    : parsePhoneNumberFromString(`+549${parsed.nationalNumber}`);
+  ensure(mobile?.country === "AR" && mobile.isValid() && mobile.getType() === "MOBILE", "Revisá el celular y su código de área.");
+  return mobile.number.slice(1);
 }
 export function acceptTerms(s: State, c: Customer, input: any, now: string) {
   ensure(

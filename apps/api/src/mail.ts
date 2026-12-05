@@ -30,6 +30,8 @@ export function queueAccessEmail(
   subject: string,
   text: string,
   createdAt: string,
+  templateKey?: string,
+  customerId?: string,
 ) {
   s.outbox.push({
     id: id(),
@@ -39,6 +41,8 @@ export function queueAccessEmail(
     status: "pending",
     attempts: 0,
     createdAt,
+    templateKey,
+    customerId,
   });
 }
 export interface ResendWebhookEvent {

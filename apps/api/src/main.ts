@@ -29,6 +29,8 @@ import {
   verifyResendWebhook,
 } from "./mail";
 import { customerForEmail } from "./identity";
+import { processAutomations, queueAutomationTest } from "./automations";
+import { historyRows, HistoryQuery } from "./history";
 import { bootstrap } from "./bootstrap";
 import { Store } from "./store";
 import {
@@ -49,10 +51,18 @@ import {
   activateCustomer,
   normalized,
   notify,
+  purchaseCampaigns,
 } from "./domain";
 import ExcelJS from "exceljs";
 import { reportRows } from "./reports";
-import { extensionCommand } from "./extensions";
+import {
+  cancelInvitationBatch,
+  invitationPlan,
+  invitationsSentToday,
+  processInvitationBatch,
+  startInvitationBatch,
+} from "./invitations";
+import { extensionCommand, promotionAudience } from "./extensions";
 import {
   emailKey,
   personName,
@@ -60,10 +70,58 @@ import {
   argentinaPhone,
   acceptTerms,
 } from "./identity";
-import { parseWorkbook, applyImport } from "./imports";
+import {
+  parseWorkbook,
+  applyImport,
+  planBalanceImport,
+  balanceImportWarnings,
+  undoLastImport,
+  importHistory,
+  clientImportTemplate,
+} from "./imports";
 const store = new Store();
 const digest = (v: string) => createHash("sha256").update(v).digest("hex");
 const now = () => new Date().toISOString();
+function historyFilters(q: Record<string, unknown>): HistoryQuery {
+  const filters: HistoryQuery = {};
+  for (const key of ["customerId", "search", "type", "actorId", "status", "from", "to"] as const) {
+    const value = q[key];
+    ensure(value === undefined || (typeof value === "string" && value.length <= 200), "Filtro inválido.");
+    if (typeof value === "string" && value) filters[key] = value;
+  }
+  return filters;
+}
+function balancePlanFingerprint(s: State, b: any) {
+  return digest(
+    JSON.stringify({
+      file: digest(b.base64),
+      selection: b.selection,
+      fileDate: b.fileDate,
+      zeroMissing: b.zeroMissing === true,
+      ignoredRows: b.ignoredRows || [],
+      minimum: s.config.accountOverdueMinimum,
+      threshold: s.config.accountChangeConfirmPercent,
+      importHistory: s.audit
+        .filter(
+          (entry) =>
+            (entry.action === "import.confirmed" &&
+              entry.target === "balances") ||
+            entry.action === "import.undone",
+        )
+        .map(({ id, detail }) => ({ id, detail }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      customers: s.customers.map(
+        ({ id, name, ninox, hasAccount, account }) => ({
+          id,
+          name,
+          ninox,
+          hasAccount,
+          account,
+        }),
+      ),
+    }),
+  );
+}
 const webOrigin = () =>
   process.env.WEB_ORIGIN ||
   process.env.RENDER_EXTERNAL_URL ||
@@ -122,17 +180,24 @@ async function invitation(s: State, u: User, reset = false, copyOnly = false) {
   );
   const raw = randomBytes(32).toString("hex");
   u.tokenHash = digest(raw);
-  u.tokenExpires = days(now(), 4 / 24);
+  const hours = c?.status === "pending" || (!c && u.mustChange) ? 48 : 4;
+  u.tokenExpires = days(now(), hours / 24);
   u.lastInvite = now();
   u.inviteCount = (u.inviteCount || 0) + 1;
   const link = webOrigin() + "/#activar/" + raw;
   if (!copyOnly) {
-    const subject =
-      reset && c?.status !== "pending"
-        ? "Recuperá tu acceso a Club Morowa"
-        : "Sumarme al Club Morowa";
-    const body = `Creá tu contraseña y completá tu cuenta: ${link}. Este enlace vence en 4 horas y se puede usar una sola vez. Revisá spam o promociones.`;
-    queueAccessEmail(s, c?.email || u.login, subject, body, now());
+    const key = reset && (c?.status !== "pending" && !u.mustChange)
+      ? "recovery"
+      : c ? "invite" : "teamActivation";
+    const t = s.config.templates[key];
+    ensure(t?.enabled, "El envío de este mensaje de acceso está deshabilitado.");
+    ensure(t.body.includes("{link}"), "La plantilla de acceso debe contener {link}.");
+    ensure(!t.title.includes("{link}"), "El enlace de acceso no puede ir en el título.");
+    const fill = (text: string) => text
+      .replaceAll("{link}", link)
+      .replaceAll("{nombre}", c?.firstName || u.name || "equipo");
+    const body = `${fill(t.body)} Este enlace vence en ${hours} horas y se puede usar una sola vez.`;
+    queueAccessEmail(s, c?.email || u.login, fill(t.title), body, now(), key, c?.id);
   }
   return link;
 }
@@ -211,7 +276,11 @@ class Api {
           : u.login.toLowerCase() === login,
       );
       const u =
-        matches.length === 1 && login.includes("@") ? matches[0] : undefined;
+        matches.length === 1 &&
+        (login.includes("@") ||
+          (login === "ventas" && matches[0].role === "seller"))
+          ? matches[0]
+          : undefined;
       const failure = {
         error: "Datos incorrectos o acceso temporalmente no disponible.",
       };
@@ -367,6 +436,7 @@ class Api {
           createdAt: now(),
         });
       return {
+        registrationCreated: true,
         message:
           "¡Gracias por sumarte! Revisamos tu solicitud y te avisamos por mail. Si no lo ves, revisá spam o promociones.",
       };
@@ -376,6 +446,10 @@ class Api {
     rate(req);
     if (!store.demo) requireMail();
     return store.tx(async (s) => {
+      ensure(
+        ["invite", "recovery", "teamActivation"].every((key) => s.config.templates[key]?.enabled),
+        "La recuperación por email no está disponible. Contactá al equipo.",
+      );
       const email = emailKey(b.email || b.login),
         c = customerForEmail(s, email);
       if (c) await credentials(s, c.id);
@@ -410,6 +484,7 @@ class Api {
       ensure(u, "El enlace venció o ya fue utilizado.");
       const c = s.customers.find((c) => c.id === u.customerId);
       return {
+        expiresAt: u.tokenExpires,
         needsActivation: c?.status === "pending",
         needsBirthday: !!c && !c.birthday,
         needsPhone: !!c && !c.phone,
@@ -442,6 +517,7 @@ class Api {
         if (!c.phone) c.phone = argentinaPhone(b.area, b.phone);
         acceptTerms(s, c, b, now());
         activateCustomer(s, c, now());
+        processAutomations(s, now());
         audit(
           s,
           { id: u.id, role: u.role },
@@ -479,7 +555,7 @@ class Api {
       daily(s, now());
       return {
         ...publicView(s, a, now()),
-        shopWhatsapp: process.env.SHOP_WHATSAPP || "",
+        shopWhatsapp: s.config.shopWhatsapp ?? process.env.SHOP_WHATSAPP ?? "",
         demo: store.demo,
         currentUser: {
           name: s.users.find((u) => u.id === a.id)?.name,
@@ -504,12 +580,27 @@ class Api {
         .map((c) => c.id);
     });
   }
+  @Get("campaigns/eligible") eligibleCampaigns(
+    @Query("customerId") customerId: string,
+    @Req() req: Request,
+  ) {
+    return store.tx((s) => {
+      ensure(actor(s, req).role !== "customer", "Sin permiso.");
+      ensure(s.customers.some((c) => c.id === customerId), "Clienta inexistente.");
+      return purchaseCampaigns(s, customerId, now()).map(
+        ({ name, multiplier }) => ({ name, multiplier }),
+      );
+    });
+  }
   @Post("command") command(@Body() b: any, @Req() req: Request) {
     return store.tx(async (s) => {
       const a = actor(s, req);
       daily(s, now());
-      if (extensionCommand(s, a, b.action, b.input || {}, now()))
+      if (extensionCommand(s, a, b.action, b.input || {}, now())) {
+        if (b.action === "message.schedule") daily(s, now());
+        else processAutomations(s, now());
         return { ok: true };
+      }
       if (b.action === "customer.create" && a.role !== "admin")
         b.input = { ...b.input, hasAccount: false };
       const result = execute(s, a, b.action, b.input || {}, now());
@@ -522,7 +613,34 @@ class Api {
       }
       if (b.action === "registration.approve")
         await credentials(s, b.input.customerId);
+      processAutomations(s, now());
       return result;
+    });
+  }
+  @Post("message/audience") messageAudience(
+    @Body() b: any,
+    @Req() req: Request,
+  ) {
+    return store.tx((s) => {
+      ensure(actor(s, req).role !== "customer", "Solo equipo.");
+      ensure(
+        ["all", "inactive", "birthday", "expiry", "best"].includes(b.segment),
+        "Grupo de destinatarias inválido.",
+      );
+      ensure(
+        !b.customerId ||
+          s.customers.some(
+            (c) => c.id === b.customerId && c.status === "active",
+          ),
+        "La clienta seleccionada no está activa.",
+      );
+      const { recipients, noConsent, atLimit } = promotionAudience(
+        s,
+        b.segment,
+        now(),
+        b.customerId,
+      );
+      return { count: recipients.length, noConsent, atLimit };
     });
   }
   @Post("invite") invite(@Body() b: any, @Req() req: Request) {
@@ -560,17 +678,101 @@ class Api {
       };
     });
   }
+  @Get("import/client-template") clientTemplate(@Req() req: Request, @Res() res: Response) {
+    return store.tx(async (s) => {
+      ensure(actor(s, req).role === "admin", "Solo administradora.");
+      const workbook = clientImportTemplate();
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", "attachment; filename=Plantilla_Clientas_Club_Morowa.xlsx");
+      res.send(Buffer.from(await workbook.xlsx.writeBuffer()));
+    });
+  }
   @Post("import/preview") preview(@Body() b: any, @Req() req: Request) {
     return store.tx(async (s) => {
       ensure(actor(s, req).role === "admin", "Solo administradora.");
       return { rows: await parseWorkbook(b.base64, b.kind, s) };
     });
   }
+  @Get("import/history") history(@Req() req: Request) {
+    return store.tx((s) => {
+      ensure(actor(s, req).role === "admin", "Solo administradora.");
+      return { imports: importHistory(s) };
+    });
+  }
+  @Post("import/plan") importPlan(@Body() b: any, @Req() req: Request) {
+    return store.tx(async (s) => {
+      const a = actor(s, req);
+      ensure(a.role === "admin", "Solo administradora.");
+      ensure(
+        b.kind === "balances" && Array.isArray(b.selection),
+        "Importación inválida.",
+      );
+      const rows = await parseWorkbook(b.base64, b.kind, s);
+      const plan = planBalanceImport(
+        s,
+        a,
+        rows,
+        b.selection,
+        b.fileDate,
+        b.zeroMissing === true,
+        now(),
+        b.ignoredRows || [],
+      );
+      const warnings = balanceImportWarnings(
+        s,
+        createHash("sha256")
+          .update(Buffer.from(b.base64, "base64"))
+          .digest("hex"),
+        b.fileDate,
+      );
+      return {
+        ...plan,
+        ...warnings,
+        fingerprint: balancePlanFingerprint(s, b),
+      };
+    });
+  }
   @Post("import/confirm") importConfirm(@Body() b: any, @Req() req: Request) {
     return store.tx(async (s) => {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
+      ensure(Array.isArray(b.selection), "Selección inválida.");
       const rows = await parseWorkbook(b.base64, b.kind, s);
+      if (b.kind === "balances") {
+        ensure(
+          b.fingerprint === balancePlanFingerprint(s, b),
+          "La información cambió. Revisá nuevamente el resumen antes de importar.",
+        );
+        const plan = planBalanceImport(
+          s,
+          a,
+          rows,
+          b.selection,
+          b.fileDate,
+          b.zeroMissing === true,
+          now(),
+          b.ignoredRows || [],
+        );
+        ensure(
+          !plan.requiresExtraConfirmation || b.confirmMassChange === true,
+          "Confirmá expresamente los cambios masivos de estado.",
+        );
+        const warnings = balanceImportWarnings(
+          s,
+          createHash("sha256")
+            .update(Buffer.from(b.base64, "base64"))
+            .digest("hex"),
+          b.fileDate,
+        );
+        ensure(
+          !warnings.older || b.confirmOlder === true,
+          "Confirmá que querés importar un archivo anterior al último cargado.",
+        );
+        ensure(
+          !warnings.duplicate || b.confirmDuplicate === true,
+          "Confirmá que querés volver a importar este archivo.",
+        );
+      }
       const result = applyImport(
         s,
         a,
@@ -580,6 +782,10 @@ class Api {
         b.fileDate,
         b.zeroMissing === true,
         now(),
+        b.ignoredRows || [],
+        createHash("sha256")
+          .update(Buffer.from(b.base64, "base64"))
+          .digest("hex"),
       );
       for (const c of s.customers.filter((c) => c.status === "pending"))
         await credentials(s, c.id);
@@ -597,6 +803,37 @@ class Api {
       return { photo: t.photo };
     });
   }
+  @Get("history") movementHistory(@Query() q: Record<string, unknown>, @Req() req: Request) {
+    return store.tx((s) => {
+      const filters = historyFilters(q);
+      const page = Number(q.page || 1);
+      ensure(Number.isInteger(page) && page >= 1, "Página inválida.");
+      const result = historyRows(s, actor(s, req), filters);
+      return { rows: result.rows.slice((page - 1) * 50, page * 50), total: result.rows.length, actors: result.actors };
+    });
+  }
+  @Get("history/excel") historyExcel(@Query() q: Record<string, unknown>, @Req() req: Request, @Res() res: Response) {
+    return store.tx(async (s) => {
+      const result = historyRows(s, actor(s, req), historyFilters(q));
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("Historial");
+      sheet.columns = [
+        { header: "Fecha y hora", key: "at", width: 25 },
+        { header: "Movimiento", key: "label", width: 32 },
+        { header: "Clienta", key: "customer", width: 28 },
+        { header: "Quién", key: "actor", width: 26 },
+        { header: "Estado", key: "status", width: 18 },
+        { header: "Detalle", key: "detail", width: 45 },
+        { header: "Importe", key: "amount", width: 18 },
+        { header: "Puntos", key: "points", width: 16 },
+      ];
+      sheet.addRows(result.rows.map((row) => ({ ...row, at: new Date(row.at).toLocaleString("es-AR", { timeZone: "America/Argentina/Mendoza" }) })));
+      sheet.getRow(1).font = { bold: true };
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", "attachment; filename=morowa-historial.xlsx");
+      res.send(Buffer.from(await workbook.xlsx.writeBuffer()));
+    });
+  }
   @Get("reports") reports(@Query() q: any, @Req() req: Request) {
     return store.tx((s) => {
       ensure(actor(s, req).role === "admin", "Solo administradora.");
@@ -608,7 +845,9 @@ class Api {
           from <= to,
         "Período inválido.",
       );
-      return { rows: reportRows(s, q.type || "summary", from, to, now()) };
+      return {
+        rows: reportRows(s, q.type || "summary", from, to, now(), q.order),
+      };
     });
   }
   @Get("reports/excel") reportExcel(
@@ -624,6 +863,7 @@ class Api {
         q.from || days(now(), -30),
         q.to || now(),
         now(),
+        q.order,
       );
       const w = new ExcelJS.Workbook();
       const sheet = w.addWorksheet("Reporte");
@@ -649,31 +889,28 @@ class Api {
     return store.tx((s) => {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
-      const latest = s.customers
-        .map((c) => c.importId)
-        .filter(Boolean)
-        .sort()
-        .at(-1);
-      ensure(latest, "No hay importación para deshacer.");
-      const cs = s.customers.filter((c) => c.importId === latest);
-      ensure(
-        cs.every(
-          (c) =>
-            c.status === "pending" &&
-            !c.acceptedAt &&
-            !s.purchases.some((p) => p.customerId === c.id),
-        ),
-        "Hay cuentas activadas o compras: no se puede deshacer.",
-      );
-      const ids = cs.map((c) => c.id),
-        users = s.users
-          .filter((u) => ids.includes(u.customerId || ""))
-          .map((u) => u.id);
-      s.customers = s.customers.filter((c) => !ids.includes(c.id));
-      s.users = s.users.filter((u) => !users.includes(u.id));
-      s.sessions = s.sessions.filter((t) => !users.includes(t.userId));
-      audit(s, a, "import.undone", latest!, { count: ids.length }, now());
-      return { count: ids.length };
+      return undoLastImport(s, a, now());
+    });
+  }
+  @Get("invite/batch-plan") batchPlan(@Req() req: Request) {
+    return store.tx((s) => {
+      ensure(actor(s, req).role === "admin", "Solo administradora.");
+      return invitationPlan(s, now());
+    });
+  }
+  @Post("invite/batch-schedule") scheduleBatch(@Body() b: any, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req);
+      ensure(a.role === "admin", "Solo administradora.");
+      if (!store.demo) requireMail();
+      const batch = startInvitationBatch(s, a, b.fingerprint, now());
+      return { count: batch.total };
+    });
+  }
+  @Post("invite/batch-cancel") cancelBatch(@Body() b: any, @Req() req: Request) {
+    return store.tx((s) => {
+      cancelInvitationBatch(s, actor(s, req), b.id, now());
+      return { ok: true };
     });
   }
   @Post("invite/batch") inviteBatch(@Body() b: any, @Req() req: Request) {
@@ -681,15 +918,10 @@ class Api {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
       const count = Number(b.count);
-      ensure(
-        Number.isInteger(count) && count >= 1 && count <= 50,
-        "Elegí una tanda de 1 a 50 invitaciones.",
-      );
-      const today = now().slice(0, 10);
-      const used = s.audit.filter(
-        (e) => e.action === "invitation.batch_item" && e.at.startsWith(today),
-      ).length;
-      ensure(used + count <= 50, "Máximo 50 invitaciones por día.");
+      const limit = s.config.dailyInviteLimit ?? 50;
+      ensure(Number.isInteger(count) && count >= 1 && count <= limit, "Tamaño de tanda inválido.");
+      const used = invitationsSentToday(s, now());
+      ensure(used + count <= limit, `Máximo ${limit} invitaciones por día.`);
       let sent = 0;
       for (const c of s.customers
         .filter((c) => c.status === "pending")
@@ -711,18 +943,35 @@ class Api {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
       const u = s.users.find((u) => u.id === a.id)!;
-      const t = s.config.templates[b.key];
-      ensure(t, "Plantilla inexistente.");
+      const saved = s.config.templates[b.key];
+      ensure(saved, "Plantilla inexistente.");
+      const t = b.draft === undefined ? saved : b.draft;
+      ensure(
+        t &&
+          typeof t.title === "string" &&
+          t.title.trim().length > 0 &&
+          t.title.length <= 200 &&
+          typeof t.body === "string" &&
+          t.body.trim().length > 0 &&
+          t.body.length <= 10000,
+        "Completá un título y texto válidos para la prueba.",
+      );
+      const sample = (text: string) => text
+        .replaceAll("{nombre}", "Ana")
+        .replaceAll("{link}", webOrigin())
+        .replace(/\{monto\}|\{regalo\}/g, "$5.000")
+        .replaceAll("{minima}", "$50.000")
+        .replaceAll("{dias}", "30")
+        .replaceAll("{fecha}", "31/12/2026")
+        .replaceAll("{puntos}", "200")
+        .replaceAll("{codigo}", "MOR-EJEMPLO")
+        .replaceAll("{ticket}", "0001-12345678")
+        .replaceAll("{motivo}", "Motivo de ejemplo");
       s.outbox.push({
         id: id(),
         to: u.login,
-        subject: "[PRUEBA] " + t.title,
-        text: t.body
-          .replace(/\{nombre\}/g, "Ana")
-          .replace(/\{link\}/g, webOrigin())
-          .replace(/\{monto\}|\{regalo\}/g, "$5.000")
-          .replace(/\{minima\}/g, "$50.000")
-          .replace(/\{dias\}/g, "30"),
+        subject: "[PRUEBA] " + sample(t.title),
+        text: sample(t.body),
         status: "pending",
         attempts: 0,
         createdAt: now(),
@@ -735,11 +984,23 @@ class Api {
       };
     });
   }
+  @Post("automations/test") testAutomation(@Body() b: unknown, @Req() req: Request) {
+    return store.tx((s) => {
+      const a = actor(s, req);
+      if (!store.demo) requireMail();
+      const emailId = queueAutomationTest(s, a, b, now());
+      return { id: emailId, message: store.demo
+        ? "Prueba en cola simulada. Marcá el email como enviado en Mensajes para completar la prueba."
+        : "Prueba en cola. Activá el mensaje cuando el envío figure como enviado." };
+    });
+  }
   @Post("templates/reset") resetTemplate(@Body() b: any, @Req() req: Request) {
     return store.tx((s) => {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
       ensure(defaultConfig.templates[b.key], "Plantilla inexistente.");
+      if (b.preview === true)
+        return { template: structuredClone(defaultConfig.templates[b.key]) };
       s.config.templates[b.key] = structuredClone(
         defaultConfig.templates[b.key],
       );
@@ -790,29 +1051,52 @@ class Api {
       const a = actor(s, req);
       ensure(a.role === "admin", "Solo administradora.");
       let u = s.users.find((u) => u.id === b.id && u.role !== "customer");
+      let created = false;
+      ensure(!b.id || u, "Usuario inexistente.");
       if (!u) {
         const login = emailKey(b.email);
+        const shared = login === "ventas";
         ensure(
-          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login) &&
+          (shared || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login)) &&
             !s.users.some((u) => u.login === login) &&
             !s.customers.some((c) => c.email === login),
-          "Email inválido o duplicado.",
+          "Email o usuario inválido o duplicado.",
         );
         ensure(String(b.name || "").trim(), "Completá el nombre.");
+        if (shared) {
+          ensure(
+            b.role !== "admin",
+            "El usuario compartido solo puede ser vendedora.",
+          );
+          ensure(
+            typeof b.password === "string" &&
+              b.password.length >= 8 &&
+              Buffer.byteLength(b.password) <= 72,
+            "La contraseña necesita al menos 8 caracteres y hasta 72 bytes.",
+          );
+        }
         u = {
           id: id(),
           name: personName(b.name),
           login,
           role: "seller",
-          passwordHash: await hash(randomBytes(32).toString("hex"), 12),
-          mustChange: true,
+          passwordHash: await hash(
+            shared ? b.password : randomBytes(32).toString("hex"),
+            12,
+          ),
+          mustChange: !shared,
           createdAt: now(),
           failures: 0,
         };
         s.users.push(u);
+        created = true;
       }
       if (b.role) {
         ensure(["admin", "seller"].includes(b.role), "Rol inválido.");
+        ensure(
+          u.login !== "ventas" || b.role === "seller",
+          "El usuario compartido solo puede ser vendedora.",
+        );
         ensure(
           u.id !== a.id || b.role === "admin",
           "No podés quitarte tu propio acceso de administración.",
@@ -823,12 +1107,33 @@ class Api {
         ensure(u.id !== a.id, "No podés desactivar tu propio usuario.");
         u.disabled = b.disabled;
       }
+      ensure(
+        b.password === undefined || u.login === "ventas",
+        "La contraseña directa solo está disponible para ventas.",
+      );
+      if (!created && b.password !== undefined && u.login === "ventas") {
+        ensure(
+          typeof b.password === "string" &&
+            b.password.length >= 8 &&
+            Buffer.byteLength(b.password) <= 72,
+          "La contraseña necesita al menos 8 caracteres y hasta 72 bytes.",
+        );
+        u.passwordHash = await hash(b.password, 12);
+        u.mustChange = false;
+        u.failures = 0;
+        u.lockedUntil = undefined;
+      }
       s.sessions = s.sessions.filter(
         (t) => t.userId !== u!.id || u!.id === a.id,
       );
       let link;
-      if (b.invite || b.copyOnly)
+      if (b.invite || b.copyOnly) {
+        ensure(
+          u.login !== "ventas",
+          "El usuario ventas no recibe invitaciones por email.",
+        );
         link = await invitation(s, u, true, b.copyOnly === true);
+      }
       audit(
         s,
         a,
@@ -860,6 +1165,8 @@ async function main() {
   let mailRequested = false;
   let closing = false;
   let mailTask: Promise<void> | undefined;
+  let invitationTask: Promise<void> | undefined;
+  let invitationsRunning = false;
   const wakeMail = () => {
     if (closing || store.demo || !mailConfigured()) return;
     mailRequested = true;
@@ -876,6 +1183,41 @@ async function main() {
         console.error("Envío de emails falló:", e);
       } finally {
         mailRunning = false;
+      }
+    })();
+  };
+  const wakeInvitations = () => {
+    if (closing || invitationsRunning) return;
+    invitationsRunning = true;
+    invitationTask = (async () => {
+      try {
+        let more = true;
+        while (more && !closing) {
+          more = await store.tx((s) => processInvitationBatch(
+            s,
+            now(),
+            store.demo || mailConfigured(),
+            async (customerId) => {
+              await credentials(s, customerId);
+              const user = s.users.find((item) => item.customerId === customerId);
+              ensure(user, "No se pudo preparar la cuenta de la clienta.");
+              await invitation(s, user);
+            },
+          ));
+        }
+      } catch (error) {
+        console.error("Tanda de invitaciones falló:", error);
+        try {
+          await store.tx((s) => {
+            const batch = s.invitationBatches.find((item) => item.status === "running");
+            if (batch) batch.error = "No se pudo preparar la invitación. Se volverá a intentar; revisá los registros.";
+          });
+        } catch (recordError) {
+          console.error("No se pudo registrar el error de la tanda:", recordError);
+        }
+      } finally {
+        invitationsRunning = false;
+        wakeMail();
       }
     })();
   };
@@ -918,7 +1260,10 @@ async function main() {
   });
   app.use((req: Request, res: Response, next: () => void) => {
     if (req.method === "POST" && req.path !== "/api/webhooks/resend")
-      res.once("finish", wakeMail);
+      res.once("finish", () => {
+        wakeMail();
+        wakeInvitations();
+      });
     next();
   });
   app.useGlobalFilters({
@@ -941,6 +1286,7 @@ async function main() {
   );
   console.log(`API Morowa en http://localhost:${process.env.PORT || 3001}`);
   wakeMail();
+  wakeInvitations();
   let running = false;
   const timer = setInterval(async () => {
     if (running) return;
@@ -952,6 +1298,7 @@ async function main() {
     } finally {
       running = false;
       wakeMail();
+      wakeInvitations();
     }
   }, 60000);
   const close = async () => {
@@ -959,6 +1306,7 @@ async function main() {
     clearInterval(timer);
     await app.close();
     await mailTask;
+    await invitationTask;
     await store.close();
     process.exit(0);
   };

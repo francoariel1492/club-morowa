@@ -31,7 +31,14 @@ import {
   Download,
 } from "lucide-react";
 import { api, View, cash, date, labels } from "./api";
+import { messageHistory, MessageHistoryItem } from "./message-history";
+import { CustomAutomations } from "./CustomAutomations";
+import { History } from "./History";
 import type { Config, Customer } from "../../api/src/domain";
+import {
+  defaultPointOfSale,
+  purchaseTotals,
+} from "../../api/src/purchase-totals";
 import "./styles.css";
 import {
   Team,
@@ -183,13 +190,24 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
+    [registrationCreated, setRegistrationCreated] = useState(false),
     [show, setShow] = useState(false),
-    [legal, setLegal] = useState<any>(null),
+    [legal, setLegal] = useState<{ terms: string; privacy: string } | null>(
+      null,
+    ),
+    [legalError, setLegalError] = useState(""),
+    [legalDocument, setLegalDocument] = useState<"terms" | "privacy" | null>(
+      null,
+    ),
     [info, setInfo] = useState<any>(null);
   useEffect(() => {
-    api("public-config")
+    api<{ terms: string; privacy: string }>("public-config")
       .then(setLegal)
-      .catch(() => {});
+      .catch(() =>
+        setLegalError(
+          "No se pudieron cargar las bases y la política de privacidad. Recargá la página para intentarlo de nuevo.",
+        ),
+      );
     if (token)
       api("activation-info", { token })
         .then(setInfo)
@@ -197,16 +215,35 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
   }, [token]);
   const consents = (
     <>
-      <details>
-        <summary>Bases del Club y política de privacidad</summary>
-        <h3>Bases del Club · {legal?.termsVersion}</h3>
-        <p className="pre">{legal?.terms}</p>
-        <h3>Privacidad · {legal?.privacyVersion}</h3>
-        <p className="pre">{legal?.privacy}</p>
-      </details>
       <label className="check">
-        <input name="accepted" type="checkbox" required />
-        Acepto las bases del Club y la política de privacidad.
+        <input name="accepted" type="checkbox" required disabled={!legal} />
+        <span>
+          Acepto las{" "}
+          <button
+            type="button"
+            className="text legal-link"
+            disabled={!legal}
+            onClick={(e) => {
+              e.preventDefault();
+              setLegalDocument("terms");
+            }}
+          >
+            Bases del Club
+          </button>{" "}
+          y la{" "}
+          <button
+            type="button"
+            className="text legal-link"
+            disabled={!legal}
+            onClick={(e) => {
+              e.preventDefault();
+              setLegalDocument("privacy");
+            }}
+          >
+            Política de privacidad
+          </button>
+          .
+        </span>
       </label>
       <label className="check">
         <input name="emailConsent" type="checkbox" />
@@ -216,6 +253,12 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
         <input name="whatsappConsent" type="checkbox" />
         Quiero recibir promociones por WhatsApp.
       </label>
+      <small>Podés cambiarlo cuando quieras en Mi perfil.</small>
+      {legalError && (
+        <div className="note bad" role="alert">
+          {legalError}
+        </div>
+      )}
     </>
   );
   const phone = (
@@ -271,15 +314,19 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
         <div className="auth-mobile">
           <Brand />
         </div>
-        <span className="eyebrow">BIENVENIDA AL CLUB</span>
+        {mode === "login" && (
+          <span className="eyebrow">BIENVENIDA AL CLUB</span>
+        )}
         <h2>
-          {mode === "login"
-            ? "Ingresá a tu cuenta"
-            : mode === "register"
-              ? "Empezá a ser parte"
-              : mode === "recover"
-                ? "Recuperá tu acceso"
-                : "Creá tu contraseña"}
+          {registrationCreated
+            ? "¡Solicitud enviada!"
+            : mode === "login"
+              ? "Ingresá a tu cuenta"
+              : mode === "register"
+                ? "Empezá a ser parte"
+                : mode === "recover"
+                  ? "Recuperá tu acceso"
+                  : "Creá tu contraseña"}
         </h2>
         {mode === "recover" && (
           <p>
@@ -287,17 +334,7 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
           </p>
         )}
         {notice ? (
-          <div className="note good">
-            {notice}
-            <button
-              onClick={() => {
-                setNotice("");
-                setMode("login");
-              }}
-            >
-              Volver al ingreso
-            </button>
-          </div>
+          <div className="note good">{notice}</div>
         ) : (
           <form
             onSubmit={async (e) => {
@@ -327,6 +364,7 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
                     mode === "recover" ? "recover" : "register",
                     body,
                   );
+                  setRegistrationCreated(r.registrationCreated === true);
                   setNotice(r.message);
                 }
               } catch (e) {
@@ -347,10 +385,10 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
               </div>
             )}
             {mode !== "activate" && (
-              <Field label="Email">
+              <Field label={mode === "login" ? "Email o usuario" : "Email"}>
                 <input
                   name="email"
-                  type="email"
+                  type={mode === "login" ? "text" : "email"}
                   required
                   autoComplete="email"
                 />
@@ -393,7 +431,13 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
             )}
             <button
               className="primary"
-              disabled={busy || (mode === "activate" && !info)}
+              disabled={
+                busy ||
+                (mode === "activate" && !info) ||
+                ((mode === "register" ||
+                  (mode === "activate" && info?.needsActivation)) &&
+                  !legal)
+              }
             >
               {busy
                 ? "Procesando…"
@@ -438,10 +482,23 @@ function Auth({ onSession }: { onSession: (s: any) => void }) {
               setMode("login");
               setError("");
               setNotice("");
+              setRegistrationCreated(false);
             }}
           >
             Volver al ingreso
           </button>
+        )}
+        {legalDocument && legal && (
+          <Modal
+            title={
+              legalDocument === "terms"
+                ? "Bases del Club"
+                : "Política de privacidad"
+            }
+            close={() => setLegalDocument(null)}
+          >
+            <p className="pre">{legal[legalDocument]}</p>
+          </Modal>
         )}
       </section>
     </div>
@@ -646,25 +703,142 @@ function Portal({
   const [tab, setTab] = useState("home"),
     [choice, setChoice] = useState<any>(null),
     [accepted, setAccepted] = useState(false),
+    [uploadOpen, setUploadOpen] = useState(false),
+    [uploadVoucher, setUploadVoucher] = useState(""),
     [busy, setBusy] = useState(false);
   const c = data.customers[0];
   if (!c) return <Empty>No encontramos tu cuenta.</Empty>;
+  const accountRestricted = ["Vencida", "Bloqueada"].includes(c.accountStatus);
+  const whatsappText =
+    c.accountStatus === "Vencida"
+      ? data.config.whatsappOverdue ||
+        "Hola, soy [nombre]. Mi cuenta corriente figura vencida y quiero ponerme al día."
+      : c.accountStatus === "Bloqueada"
+        ? data.config.whatsappBlocked ||
+          "Hola, soy [nombre]. Mi cuenta corriente figura bloqueada y quiero regularizarla."
+        : data.config.whatsappActive ||
+          "Hola, soy [nombre]. Quiero consultar el estado de mi cuenta corriente.";
+  const whatsapp = data.shopWhatsapp ? (
+    <a
+      className="button primary"
+      target="_blank"
+      rel="noreferrer"
+      href={`https://wa.me/${data.shopWhatsapp}?text=${encodeURIComponent(
+        whatsappText.replaceAll("[nombre]", c.firstName || c.name),
+      )}`}
+    >
+      Consultar por WhatsApp <ArrowUpRight size={16} />
+    </a>
+  ) : null;
+  const accountNotice = accountRestricted && (
+    <div className={"note " + (c.accountStatus === "Vencida" ? "warn" : "bad")}>
+      <strong>Tu cuenta corriente está {c.accountStatus.toLowerCase()}.</strong>
+      <p>
+        Hasta que te pongas al día no podés cargar compras ni canjear vouchers.
+        Tus puntos se mantienen.
+      </p>
+      {whatsapp}
+    </div>
+  );
   const vouchers = data.vouchers,
     requested = vouchers.find((v) => v.status === "requested"),
     unread = data.messages.filter((m) => !m.readAt).length;
+  const activeCatalog = data.config.catalog.filter(
+    (v) => v.enabled !== false && v.points > 0,
+  );
   const next =
-    data.config.catalog.find((v) => v.points > c.points) ||
-    data.config.catalog.at(-1)!;
+    activeCatalog.find((v) => v.points > c.points) || activeCatalog.at(-1);
   const upcoming = data.lots
     .filter((l) => l.remaining > 0 && !l.expired && l.expires > data.now)
     .sort((a, b) => a.expires.localeCompare(b.expires));
+  const expiringSoon = upcoming.filter(
+    (lot) => Date.parse(lot.expires) <= Date.parse(data.now) + 30 * 86400000,
+  );
+  const expiryGroups = Object.values(
+    upcoming.reduce<
+      Record<string, { key: string; total: number; lots: typeof upcoming }>
+    >((groups, lot) => {
+      const key = new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        timeZone: "America/Argentina/Mendoza",
+      }).format(new Date(lot.expires));
+      groups[key] ??= { key, total: 0, lots: [] };
+      groups[key].total += lot.remaining;
+      groups[key].lots.push(lot);
+      return groups;
+    }, {}),
+  );
+  const maxExpiry = Math.max(1, ...expiryGroups.map((group) => group.total));
   const tabs = [
     ["home", "Mi inicio", Home],
     ["vouchers", "Mis vouchers", Ticket],
-    ...(c.hasAccount ? [["account", "Mi cuenta", ShieldCheck] as const] : []),
-    ["tickets", "Mis compras", ShoppingBag],
+    ["account", "Mi cuenta", ShieldCheck],
     ["profile", "Mi perfil", UserRound],
   ] as const;
+  const readyVouchers = vouchers
+    .filter(
+      (v) =>
+        ["available", "requested"].includes(v.status) &&
+        v.expires > data.now &&
+        (!v.requestExpires || v.requestExpires > data.now),
+    )
+    .sort((a, b) =>
+      (a.requestExpires || a.expires).localeCompare(
+        b.requestExpires || b.expires,
+      ),
+    );
+  const movements: {
+    id: string;
+    at: string;
+    ticket: string;
+    amount: number;
+    description: string;
+    voucherId?: string;
+  }[] = [
+    ...data.purchases.map((p) => ({
+      id: p.id,
+      at: p.createdAt,
+      ticket: p.ticket,
+      amount: p.paid,
+      description:
+        p.status === "active"
+          ? `Aprobada · +${p.points} puntos${p.multiplierCampaigns?.length ? ` · x${p.multiplierCampaigns[0].multiplier}: ${p.multiplierCampaigns.map((campaign) => campaign.name).join(", ")}` : ""}`
+          : labels[p.status] || p.status,
+    })),
+    ...data.submissions
+      .filter((t) => t.status !== "approved")
+      .map((t) => ({
+        id: t.id,
+        at: t.createdAt,
+        ticket: `${t.pdv}-${t.number}`,
+        amount: t.amount,
+        description:
+          t.status === "pending"
+            ? "En revisión"
+            : t.status === "more"
+              ? "Falta información"
+              : `Rechazada${t.reason ? `: ${t.reason}` : ""}`,
+      })),
+    ...vouchers
+      .filter(
+        (v) =>
+          v.status === "redeemed" &&
+          !v.purchaseId &&
+          !data.submissions.some(
+            (t) =>
+              t.voucherId === v.id && ["pending", "more"].includes(t.status),
+          ),
+      )
+      .map((v) => ({
+        id: v.id,
+        at: v.redeemedAt || v.createdAt || data.now,
+        ticket: v.code,
+        amount: v.amount,
+        description: "Voucher usado: falta cargar la compra",
+        voucherId: v.id,
+      })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
   const select = (v: any) => {
     setAccepted(false);
     setChoice(v);
@@ -695,29 +869,39 @@ function Portal({
             onClick={() => setTab(key)}
           >
             <Icon size={18} />
-            {title}
+            <span className="portal-tab-long">{title}</span>
+            <span className="portal-tab-short">
+              {title.replace("Mi ", "").replace("Mis ", "")}
+            </span>
           </button>
         ))}
       </nav>
       <main className="portal-content">
-        {tab === "tickets" && <TicketRequests data={data} cmd={cmd} />}
         {tab === "home" && (
           <>
+            {data.activeCampaign.map((campaign) => (
+              <p className="note good" key={campaign.name}>
+                Hasta el {date(campaign.to)} sumás puntos x{campaign.multiplier}: {campaign.name}.
+              </p>
+            ))}
             <div className="greeting">
               <div>
-                <span className="eyebrow">TU ESPACIO MOROWA</span>
                 <h1>
                   Hola, {c.firstName || c.name.split(" ")[0]}{" "}
                   <span className="hello">♡</span>
                 </h1>
-                <p className="muted">Cada compra te acerca a algo lindo.</p>
               </div>
-              <span className="member">
-                <Heart size={15} />
-                Socia del Club
-              </span>
+              <button
+                className="primary portal-upload-desktop"
+                onClick={() => {
+                  setUploadVoucher("");
+                  setUploadOpen(true);
+                }}
+              >
+                Cargar compra
+              </button>
             </div>
-            <div className="portal-grid">
+            <div>
               <section className="points-card">
                 <div className="row between">
                   <span>TUS PUNTOS DISPONIBLES</span>
@@ -733,37 +917,36 @@ function Portal({
                       width:
                         Math.min(
                           100,
-                          Math.max(0, (c.points / next.points) * 100),
+                          Math.max(
+                            0,
+                            next ? (c.points / next.points) * 100 : 0,
+                          ),
                         ) + "%",
                     }}
                   />
                 </div>
                 <div className="row between">
                   <small>
-                    {c.points >= next.points
-                      ? "¡Ya podés disfrutar tu próximo beneficio!"
-                      : `Te faltan ${next.points - c.points} puntos para ${cash(next.amount)}`}
+                    {!next
+                      ? "No hay vouchers disponibles por el momento."
+                      : c.points >= next.points
+                        ? "¡Ya podés disfrutar tu próximo beneficio!"
+                        : `Te faltan ${next.points - c.points} puntos para ${cash(next.amount)}`}
                   </small>
                   <ArrowUpRight size={20} />
                 </div>
                 <button onClick={() => setTab("vouchers")}>
                   Ver mis beneficios <ArrowRight size={17} />
                 </button>
-              </section>
-              <section className="card next-benefit">
-                <span className="eyebrow">UN REGALO PARA VOS</span>
-                <div className="gift-illustration">
-                  <Gift size={62} strokeWidth={1} />
-                  <span>✧</span>
-                </div>
-                <h2>Más razones para volver.</h2>
-                <p className="muted">
-                  Tus puntos se convierten en vouchers para tu próxima compra en
-                  Morowa.
-                </p>
-                <button className="text" onClick={() => setTab("vouchers")}>
-                  Descubrí tus vouchers <ChevronRight size={16} />
-                </button>
+                {upcoming.length > 0 && (
+                  <div>
+                    Próximo vencimiento: {upcoming[0].remaining} puntos vencen
+                    el {date(upcoming[0].expires)}.{" "}
+                    <button onClick={() => setTab("vouchers")}>
+                      Ver vencimientos
+                    </button>
+                  </div>
+                )}
               </section>
             </div>
             {c.status === "blocked" && (
@@ -772,83 +955,159 @@ function Portal({
                 acumular ni canjear beneficios.
               </div>
             )}
-            {requested && (
+            {accountNotice}
+            {readyVouchers.length > 2 ? (
               <section className="request-banner">
-                <div className="round-icon">
-                  <Ticket />
-                </div>
-                <div>
-                  <span className="eyebrow">LISTO PARA TU PRÓXIMA VISITA</span>
-                  <h3>Tenés {cash(requested.amount)} esperando en el local.</h3>
-                  <p>
-                    Mostrá el código <strong>{requested.code}</strong> · Hasta
-                    el {date(requested.requestExpires)}
-                  </p>
-                </div>
-                <button onClick={() => setTab("vouchers")}>
-                  Ver voucher <ArrowRight size={16} />
-                </button>
+                <h3>
+                  Tenés {readyVouchers.length} vouchers esperando en el local.
+                </h3>
+                <button onClick={() => setTab("vouchers")}>Ver vouchers</button>
               </section>
+            ) : (
+              readyVouchers.map((v) => (
+                <section className="request-banner" key={v.id}>
+                  <div className="round-icon">
+                    <Ticket />
+                  </div>
+                  <div>
+                    <h3>
+                      Tenés {v.percent ? `${v.percent}%` : cash(v.amount)}{" "}
+                      esperando en el local.
+                    </h3>
+                    <p>
+                      Mostrá el código <strong>{v.code}</strong> · Hasta el{" "}
+                      {date(v.requestExpires || v.expires)}
+                    </p>
+                  </div>
+                  <button onClick={() => setTab("vouchers")}>
+                    Ver voucher <ArrowRight size={16} />
+                  </button>
+                </section>
+              ))
             )}
-            <div className="two-col">
+            <button
+              className="primary portal-upload-mobile"
+              onClick={() => {
+                setUploadVoucher("");
+                setUploadOpen(true);
+              }}
+            >
+              Cargar compra
+            </button>
+            <div>
               <section className="card">
                 <header>
                   <h2>Tus últimos movimientos</h2>
                   <ShoppingBag size={20} />
                 </header>
-                {data.purchases.length ? (
-                  data.purchases
-                    .slice(-4)
-                    .reverse()
-                    .map((p) => (
-                      <div className="movement" key={p.id}>
-                        <div className="round-icon">
-                          <ShoppingBag size={18} />
-                        </div>
-                        <div>
-                          <strong>Compra en Morowa</strong>
-                          <small>
-                            {date(p.createdAt)} · {p.ticket}
-                          </small>
-                        </div>
-                        <div className="right">
-                          <b className="green">+{p.points} pts</b>
-                          <small>{labels[p.status]}</small>
-                        </div>
+                {movements.length ? (
+                  movements.slice(0, 4).map((p) => (
+                    <div className="movement" key={p.id}>
+                      <div className="round-icon">
+                        <ShoppingBag size={18} />
                       </div>
-                    ))
+                      <div>
+                        <strong>Compra en Morowa</strong>
+                        <small>
+                          {date(p.at)} · {p.ticket}
+                        </small>
+                      </div>
+                      <div className="right">
+                        <b>{cash(p.amount)}</b>
+                        <small>{p.description}</small>
+                      </div>
+                    </div>
+                  ))
                 ) : (
-                  <Empty>Tu próxima compra empieza esta historia.</Empty>
+                  <Empty>Todavía no tenés movimientos.</Empty>
                 )}
-              </section>
-              <section className="card soft">
-                <span className="eyebrow">TENÉ EN CUENTA</span>
-                <h2>Que no se te pase.</h2>
-                {upcoming.length ? (
-                  <>
-                    <p>
-                      <strong>{upcoming[0].remaining} puntos</strong> de tu
-                      próximo lote vencen el{" "}
-                      <strong>{date(upcoming[0].expires)}</strong>.
-                    </p>
-                    <p className="muted">
-                      Usamos primero los puntos que vencen antes.
-                    </p>
-                  </>
-                ) : (
-                  <p className="muted">
-                    Cuando sumes puntos, acá vas a ver su próximo vencimiento.
-                  </p>
-                )}
-                <button className="text" onClick={() => setTab("terms")}>
-                  Cómo funciona el Club <ArrowRight size={16} />
+                <button className="text" onClick={() => setTab("movements")}>
+                  Ver todos <ArrowRight size={16} />
                 </button>
               </section>
             </div>
           </>
         )}
+        {tab === "movements" && (
+          <section className="card">
+            <header>
+              <h2>Movimientos</h2>
+              <button
+                className="primary"
+                onClick={() => {
+                  setUploadVoucher("");
+                  setUploadOpen(true);
+                }}
+              >
+                Cargar compra
+              </button>
+            </header>
+            {movements.map((m) => (
+              <div className="line-item" key={m.id}>
+                <span>
+                  Compra · {m.ticket}
+                  <small>
+                    {date(m.at)} · {cash(m.amount)}
+                  </small>
+                </span>
+                <strong>{m.description}</strong>
+                {m.voucherId && (
+                  <button
+                    onClick={() => {
+                      setUploadVoucher(m.voucherId || "");
+                      setUploadOpen(true);
+                    }}
+                  >
+                    Cargar compra
+                  </button>
+                )}
+              </div>
+            ))}
+            {!movements.length && <Empty>Todavía no tenés movimientos.</Empty>}
+          </section>
+        )}
         {tab === "vouchers" && (
           <>
+            {accountNotice}
+            {expiringSoon.length > 0 && (
+              <div className="note warn">
+                Tenés{" "}
+                {expiringSoon.reduce((sum, lot) => sum + lot.remaining, 0)}{" "}
+                puntos que vencen en los próximos 30 días.
+              </div>
+            )}
+            {expiryGroups.length > 0 && (
+              <section className="card expiry-detail">
+                <h2>Vencimiento de tus puntos</h2>
+                {expiryGroups.map((group) => (
+                  <div key={group.key}>
+                    <strong>
+                      {group.total} puntos · {group.key}
+                    </strong>
+                    <div className="progress">
+                      <i
+                        style={{ width: `${(group.total / maxExpiry) * 100}%` }}
+                      />
+                    </div>
+                    {group.lots.map((lot) => (
+                      <small key={lot.id}>
+                        {lot.remaining} puntos · {date(lot.expires)} · en{" "}
+                        {Math.max(
+                          1,
+                          Math.ceil(
+                            (Date.parse(lot.expires) - Date.parse(data.now)) /
+                              86400000,
+                          ),
+                        )}{" "}
+                        días
+                        <br />
+                      </small>
+                    ))}
+                  </div>
+                ))}
+                <p>Al canjear se usan primero los puntos que vencen antes.</p>
+              </section>
+            )}
             <PageTitle
               kicker="TUS BENEFICIOS"
               title="Un mimo para tu próxima compra."
@@ -888,7 +1147,7 @@ function Portal({
                     <small>Vence el {date(v.expires)}</small>
                     <button
                       className="primary"
-                      disabled={c.status !== "active"}
+                      disabled={c.status !== "active" || accountRestricted}
                       onClick={() =>
                         select({
                           voucherId: v.id,
@@ -904,7 +1163,7 @@ function Portal({
             </div>
             <h2>Convertí tus puntos en beneficios</h2>
             <div className="voucher-grid">
-              {data.config.catalog.map((v, i) => (
+              {data.config.catalog.map((v, i) => v.enabled !== false && (
                 <section className="voucher-card" key={i}>
                   <div className="row between">
                     <Ticket />
@@ -918,6 +1177,7 @@ function Portal({
                     className="primary"
                     disabled={
                       c.status !== "active" ||
+                      accountRestricted ||
                       c.points + c.pendingPoints < v.points
                     }
                     onClick={() =>
@@ -995,44 +1255,19 @@ function Portal({
         )}
         {tab === "account" && (
           <>
-            <PageTitle
-              kicker="SIEMPRE CERCA"
-              title="Tu cuenta, en un vistazo."
-              subtitle="Consultá el estado de tu cuenta corriente."
-            />
             <section className="card">
               <div className="row between">
                 <h2>Estado de tu cuenta</h2>
                 <Pill value={c.accountStatus} />
               </div>
-              <p>Última actualización: {date(c.account.updatedAt)}</p>
-              {c.accountStatus === "Vencida" && (
-                <div className="note warn">
-                  Hay un saldo pendiente. Esto no bloquea tus puntos ni tus
-                  beneficios.
-                </div>
-              )}
-              {c.stale && (
-                <div className="note warn">
-                  La información podría estar desactualizada. Consultanos por
-                  WhatsApp.
-                </div>
-              )}
-              {data.shopWhatsapp ? (
-                <a
-                  className="button primary"
-                  target="_blank"
-                  rel="noreferrer"
-                  href={`https://wa.me/${data.shopWhatsapp}?text=${encodeURIComponent("Hola Morowa, quisiera consultar el monto de mi cuenta corriente.")}`}
-                >
-                  Consultar monto de cuenta corriente <ArrowUpRight size={16} />
-                </a>
-              ) : (
-                <p className="muted">
-                  Consultá el monto con el equipo en el local. El contacto de
-                  WhatsApp todavía no está configurado.
+              {accountNotice || (
+                <p>
+                  {c.hasAccount
+                    ? "Tu cuenta corriente está al día."
+                    : "No tenés cuenta corriente."}
                 </p>
               )}
+              {c.hasAccount && !accountRestricted && whatsapp}
             </section>
           </>
         )}
@@ -1045,11 +1280,21 @@ function Portal({
         )}
       </main>
       <footer className="portal-footer">
-        <span>MOROWA · Un Club pensado para vos.</span>
         <button className="text" onClick={() => setTab("terms")}>
           Bases y condiciones
         </button>
       </footer>
+      {uploadOpen && (
+        <Modal title="Cargar compra" close={() => setUploadOpen(false)}>
+          <TicketRequests
+            data={data}
+            cmd={cmd}
+            formOnly
+            voucherId={uploadVoucher || undefined}
+            onSubmitted={() => setUploadOpen(false)}
+          />
+        </Modal>
+      )}
       {choice && (
         <Modal
           title={choice.cancel ? "Cancelar solicitud" : "Tu próximo beneficio"}
@@ -1082,7 +1327,9 @@ function Portal({
           )}
           <button
             className="primary"
-            disabled={busy || (!choice.cancel && !accepted)}
+            disabled={
+              busy || (!choice.cancel && (!accepted || accountRestricted))
+            }
             onClick={async () => {
               setBusy(true);
               if (
@@ -1109,51 +1356,68 @@ function Portal({
   );
 }
 function Profile({ c, cmd }: { c: View["customers"][number]; cmd: Command }) {
+  const [area, setArea] = useState(""),
+    [phone, setPhone] = useState(""),
+    [notice, setNotice] = useState(""),
+    [sending, setSending] = useState(false);
   return (
     <>
-      <PageTitle
-        kicker="A TU MANERA"
-        title="Tu perfil."
-        subtitle="Contanos un poco más de vos."
-      />
       <section className="card">
         <h2>{c.name}</h2>
         <p className="muted">
           {c.email} · {c.phone}
         </p>
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            setNotice("");
             const f = Object.fromEntries(new FormData(e.currentTarget));
-            void cmd("profile.save", {
-              ...f,
-              emailConsent: f.emailConsent === "on",
-              whatsappConsent: f.whatsappConsent === "on",
-            });
+            if (
+              await cmd("profile.save", {
+                ...f,
+                emailConsent: f.emailConsent === "on",
+                whatsappConsent: f.whatsappConsent === "on",
+              })
+            ) {
+              setArea("");
+              setPhone("");
+              setNotice("Cambios guardados.");
+            }
           }}
         >
-          <Field label="Cumpleaños (DD/MM)">
-            <input
-              name="birthday"
-              defaultValue={c.birthday}
-              placeholder="19/04"
-            />
-          </Field>
-          <Field label="Tus gustos (opcional)">
-            <textarea
-              name="preferences"
-              defaultValue={c.preferences}
-              placeholder="Estilos, colores, prendas favoritas…"
-            />
-          </Field>
-          <h3>Mensajes</h3>
+          <strong>Cumpleaños</strong>
+          <p>{c.birthday || "Sin completar"}</p>
+          <p>Para cambiar tu celular, ingresá ambos campos.</p>
+          <div className="form-grid">
+            <Field label="Código de área (+54 9)">
+              <input
+                name="area"
+                inputMode="numeric"
+                value={area}
+                onChange={(e) => setArea(e.target.value)}
+                required={!!phone}
+                placeholder="261"
+              />
+            </Field>
+            <Field label="Celular (sin 0 ni 15)">
+              <input
+                name="phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                required={!!area}
+                placeholder="Número local"
+              />
+            </Field>
+          </div>
+          <h3>Preferencias de mensajes</h3>
           <label className="check">
             <input
               name="emailConsent"
               type="checkbox"
               defaultChecked={c.emailConsent}
             />
-            Quiero recibir mensajes por email.
+            Quiero recibir novedades y promociones por email.
           </label>
           <label className="check">
             <input
@@ -1161,10 +1425,35 @@ function Profile({ c, cmd }: { c: View["customers"][number]; cmd: Command }) {
               type="checkbox"
               defaultChecked={c.whatsappConsent}
             />
-            Acepto mensajes por WhatsApp.
+            Quiero recibir novedades y promociones por WhatsApp.
           </label>
-          <button className="primary">Guardar preferencias</button>
+          <button className="primary">Guardar</button>
         </form>
+        <button
+          type="button"
+          className="text"
+          disabled={sending}
+          onClick={async () => {
+            setSending(true);
+            try {
+              const r = await api<{ message: string }>("recover", {
+                email: c.email,
+              });
+              setNotice(r.message);
+            } catch (e) {
+              setNotice((e as Error).message);
+            } finally {
+              setSending(false);
+            }
+          }}
+        >
+          Cambiar contraseña
+        </button>
+        {notice && (
+          <p className="note" role="status">
+            {notice}
+          </p>
+        )}
       </section>
     </>
   );
@@ -1191,6 +1480,158 @@ function PageTitle({
     </div>
   );
 }
+function VoucherMonthSummary({ data, showReports }: { data: View; showReports: () => void }) {
+  const [metrics, setMetrics] = useState<{ redeemed: number; cost: number | string } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Argentina/Mendoza", year: "numeric", month: "2-digit",
+    }).formatToParts(new Date(data.now));
+    const year = parts.find((part) => part.type === "year")!.value;
+    const month = parts.find((part) => part.type === "month")!.value;
+    const from = `${year}-${month}-01T00:00:00-03:00`;
+    const query = new URLSearchParams({ type: "investment", from, to: data.now });
+    setMetrics(null);
+    setError("");
+    api<{ rows: { Concepto: string; Valor: number | string }[] }>(`reports?${query}`)
+      .then(({ rows }) => {
+        const redeemed = rows.find((row) => row.Concepto === "Vouchers canjeados")?.Valor;
+        const cost = rows.find((row) => row.Concepto === "Costo de vouchers canjeados")?.Valor;
+        if (typeof redeemed !== "number" || cost === undefined) throw new Error("No se pudo leer el resumen de vouchers.");
+        if (active) setMetrics({ redeemed, cost });
+      })
+      .catch((reason: Error) => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [data.now]);
+  return (
+    <section className="card">
+      <h2>Este mes</h2>
+      {error ? <p role="alert">{error}</p> : !metrics ? <p>Cargando resumen…</p> : (
+        <div className="row">
+          <span>{metrics.redeemed} vouchers canjeados</span>
+          <span>Costo: {typeof metrics.cost === "number" ? cash(metrics.cost) : metrics.cost}</span>
+          <span>{data.vouchers.filter((voucher) => voucher.status === "requested").length} solicitudes pendientes</span>
+        </div>
+      )}
+      <button className="text" onClick={showReports}>Ver reportes de vouchers</button>
+    </section>
+  );
+}
+function VoucherCatalog({
+  data,
+  select,
+  redeem,
+  configure,
+  showReports,
+}: {
+  data: View;
+  select: (id: string) => void;
+  redeem: (id: string) => void;
+  configure: (target: string) => void;
+  showReports: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(0);
+  const [team, setTeam] = useState<{ id: string; name: string }[]>([]);
+  const [teamError, setTeamError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api<{ id: string; name: string }[]>("team")
+      .then((users) => { if (active) setTeam(users); })
+      .catch((error: Error) => { if (active) setTeamError(error.message); });
+    return () => { active = false; };
+  }, []);
+  const normalize = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const term = normalize(query.trim());
+  const customers = new Map(data.customers.map((customer) => [customer.id, customer]));
+  const rows = data.vouchers.filter((voucher) => {
+    const customer = customers.get(voucher.customerId);
+    return (!status || voucher.status === status) &&
+      normalize(`${customer?.name || ""} ${voucher.code}`).includes(term);
+  }).sort((a, b) =>
+    Number(b.status === "requested") - Number(a.status === "requested") ||
+    a.expires.localeCompare(b.expires) ||
+    a.code.localeCompare(b.code),
+  );
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / 50) - 1));
+  const config = data.config as Config;
+  return (
+    <>
+      <h2>Canje por puntos</h2>
+      <div className="voucher-grid catalog-grid">
+        {config.catalog.map((voucher, index) => !voucher.removed && (
+          <section className="voucher-card" key={index}>
+            <div className="row between"><strong>{cash(voucher.amount)}</strong><span className={"pill " + (voucher.enabled === false ? "" : "good")}>{voucher.enabled === false ? "Inactivo" : "Activo"}</span></div>
+            <p>{voucher.points} puntos · Compra mínima {cash(voucher.min)} · {voucher.days ?? config.requestDays} días</p>
+            <button type="button" onClick={() => configure(`voucher-point-${index}`)}>Configurar</button>
+          </section>
+        ))}
+      </div>
+      <h2>Regalos</h2>
+      <div className="voucher-grid catalog-grid">
+        {(["welcome", "birthday"] as const).map((kind) => {
+          const voucher = config[kind];
+          return (
+            <section className="voucher-card" key={kind}>
+              <div className="row between"><strong>{kind === "welcome" ? "Bienvenida" : "Cumpleaños"} · {cash(voucher.amount)}</strong><span className={"pill " + (voucher.enabled === false ? "" : "good")}>{voucher.enabled === false ? "Inactivo" : "Activo"}</span></div>
+              <p>Compra mínima {cash(voucher.min)} · {voucher.days} días</p>
+              <button type="button" onClick={() => configure(`voucher-${kind}`)}>Configurar</button>
+            </section>
+          );
+        })}
+      </div>
+      <VoucherMonthSummary data={data} showReports={showReports} />
+      <section className="card">
+        <h2>Vouchers de las clientas</h2>
+        <div className="toolbar">
+          <Field label="Buscar por clienta o código">
+            <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+          </Field>
+          <Field label="Estado">
+            <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}>
+              <option value="">Todos</option>
+              {["requested", "available", "redeemed", "expired", "cancelled"].map((item) => <option key={item} value={item}>{item === "cancelled" ? "Anulado" : labels[item]}</option>)}
+            </select>
+          </Field>
+        </div>
+        {teamError && <p role="alert">No se pudo cargar el equipo: {teamError}</p>}
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Clienta</th><th>Voucher</th><th>Código</th><th>Vigencia</th><th>Estado</th><th /></tr></thead>
+            <tbody>
+              {rows.slice(currentPage * 50, (currentPage + 1) * 50).map((voucher) => {
+                const customer = customers.get(voucher.customerId);
+                const purchase = data.purchases.find((item) => item.id === voucher.purchaseId);
+                const actor = team.find((user) => user.id === voucher.redeemedBy);
+                return (
+                  <tr key={voucher.id}>
+                    <td><button className="text" onClick={() => select(voucher.customerId)}>{customer?.lastName && customer.firstName ? `${customer.lastName}, ${customer.firstName}` : customer?.name || "Clienta no disponible"}</button></td>
+                    <td>{voucher.percent ? `${voucher.percent}%` : cash(voucher.amount)}<small>{voucher.kind === "points" ? "Por puntos" : voucher.kind === "campaign" ? "Campaña" : `Regalo · ${labels[voucher.kind]}`}</small></td>
+                    <td className="mono">{voucher.code}</td>
+                    <td>{date(voucher.expires)}</td>
+                    <td>{voucher.status === "cancelled" ? <span className="pill bad">Anulado</span> : voucher.status === "expired" ? <span className="pill">Vencido</span> : <Pill value={voucher.status} />}</td>
+                    <td>
+                      {["requested", "available"].includes(voucher.status) && <button onClick={() => redeem(voucher.id)}>Canjear en caja</button>}
+                      {voucher.status === "redeemed" && <small>{purchase ? `Ticket ${purchase.ticket}` : "Sin compra vinculada"} · {teamError ? "No se pudo consultar responsable" : voucher.redeemedBy ? actor?.name || "Responsable no disponible" : "Responsable no registrado"}</small>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {!rows.length ? <Empty>No hay vouchers con estos filtros.</Empty> : <div className="row">
+          <span>Mostrando {currentPage * 50 + 1} a {Math.min((currentPage + 1) * 50, rows.length)} de {rows.length} vouchers</span>
+          <button type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Anterior</button>
+          <button type="button" disabled={(currentPage + 1) * 50 >= rows.length} onClick={() => setPage(currentPage + 1)}>Siguiente</button>
+        </div>}
+      </section>
+    </>
+  );
+}
 function Panel({
   data,
   cmd,
@@ -1204,7 +1645,12 @@ function Panel({
 }) {
   const [tab, setTab] = useState("pending"),
     [selected, setSelected] = useState(""),
-    [saleClient, setSaleClient] = useState("");
+    [saleClient, setSaleClient] = useState(""),
+    [saleVoucher, setSaleVoucher] = useState(""),
+    [redeemId, setRedeemId] = useState(""),
+    [configDirty, setConfigDirty] = useState(false),
+    [configTarget, setConfigTarget] = useState(""),
+    [reportType, setReportType] = useState("summary");
   const admin = data.actor.role === "admin";
   const pendingCount =
     data.customers.filter((c) => c.stale).length +
@@ -1212,10 +1658,20 @@ function Panel({
       ? data.customers.filter((c) => c.accountStatus === "Vencida").length
       : 0) +
     data.vouchers.filter((v) => v.status === "requested").length +
-    data.customers.filter((c) => ["approval", "pending"].includes(c.status))
+    data.vouchers.filter(
+      (v) =>
+        v.status === "redeemed" &&
+        !v.purchaseId &&
+        !data.submissions.some(
+          (t) => t.voucherId === v.id && ["pending", "more"].includes(t.status),
+        ),
+    ).length +
+    data.customers.filter((c) => c.status === "approval").length +
+    data.submissions.filter((t) => ["pending", "more"].includes(t.status))
       .length +
     (admin
-      ? data.purchases.filter((p) => p.status === "annul_pending").length
+      ? data.purchases.filter((p) => p.status === "annul_pending").length +
+        data.customers.filter((c) => c.pendingEmailChange).length
       : 0);
   const nav = [
     ["pending", "Pendientes", Bell],
@@ -1229,14 +1685,28 @@ function Panel({
           ["users", "Usuarios", Users],
           ["import", "Importar Excel", Upload],
           ["reports", "Reportes", BarChart3],
+          ["history", "Historial", Clock],
           ["settings", "Configuración", Settings],
         ]
       : []),
   ] as [string, string, typeof Home][];
-  const sell = (cid: string) => {
+  const sell = (cid: string, voucherId = "") => {
     setSaleClient(cid);
+    setSaleVoucher(voucherId);
     setSelected("");
     setTab("sale");
+  };
+  const navigate = (next: string, target = "") => {
+    if (next === tab) return;
+    if (
+      tab === "settings" &&
+      configDirty &&
+      !confirm("Hay cambios sin guardar. ¿Salir de configuración?")
+    )
+      return;
+    setConfigDirty(false);
+    if (next === "settings") setConfigTarget(target);
+    setTab(next);
   };
   return (
     <>
@@ -1252,13 +1722,15 @@ function Panel({
       <div className="panel-shell">
         <aside className="sidebar">
           <Brand />
-          <span className="nav-label">ESPACIO DEL EQUIPO</span>
           <nav>
             {nav.map(([key, name, Icon]) => (
               <button
                 className={tab === key ? "selected" : ""}
                 key={key}
-                onClick={() => setTab(key)}
+                onClick={() => {
+                  if (key === "reports") setReportType("summary");
+                  navigate(key);
+                }}
               >
                 <Icon size={19} />
                 <span>{name}</span>
@@ -1278,7 +1750,13 @@ function Panel({
             </div>
             <button
               className="icon"
-              onClick={logout}
+              onClick={() => {
+                if (
+                  !configDirty ||
+                  confirm("Hay cambios sin guardar. ¿Cerrar sesión?")
+                )
+                  logout();
+              }}
               aria-label="Cerrar sesión"
             >
               <LogOut size={17} />
@@ -1286,23 +1764,6 @@ function Panel({
           </div>
         </aside>
         <div className="panel-work">
-          <header className="panel-top">
-            <span>
-              Panel Morowa <ChevronRight size={14} />{" "}
-              {nav.find((x) => x[0] === tab)?.[1]}
-            </span>
-            <div className="row">
-              <span className="live-dot" />
-              Conectado <span className="top-date">{date(data.now)}</span>
-              <button
-                className="icon"
-                aria-label="Ver pendientes"
-                onClick={() => setTab("pending")}
-              >
-                <Bell size={19} />
-              </button>
-            </div>
-          </header>
           <main className="panel-main">
             {admin && data.mailTestRecipient && (
               <div className="note warn">
@@ -1318,97 +1779,48 @@ function Panel({
               </div>
             )}
             {tab === "users" && admin && <Team />}
-            {tab === "pending" && <TicketRequests data={data} cmd={cmd} />}
             {tab === "pending" && (
               <Pending
                 data={data}
                 cmd={cmd}
                 select={setSelected}
                 sell={sell}
+                redeem={setRedeemId}
                 refresh={refresh}
               />
             )}{" "}
             {tab === "sale" && (
               <Sale
-                key={saleClient}
+                key={`${saleClient}:${saleVoucher}`}
                 data={data}
                 cmd={cmd}
                 initial={saleClient}
+                initialVoucher={saleVoucher}
               />
             )}{" "}
             {tab === "customers" && (
               <Customers data={data} cmd={cmd} select={setSelected} />
             )}{" "}
             {tab === "catalog" && (
-              <>
-                <PageTitle
-                  kicker="BENEFICIOS DEL CLUB"
-                  title="Vouchers"
-                  subtitle="Catálogo de puntos y regalos vigentes."
-                />
-                <div className="voucher-grid">
-                  {data.config.catalog.map((v, i) => (
-                    <section className="voucher-card" key={i}>
-                      <Ticket />
-                      <h2>{cash(v.amount)}</h2>
-                      <p>{v.points} puntos</p>
-                      <small>Compra mínima {cash(v.min)}</small>
-                    </section>
-                  ))}
-                </div>
-                <section className="card">
-                  <h2>Vouchers de las clientas</h2>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Clienta</th>
-                          <th>Voucher</th>
-                          <th>Código</th>
-                          <th>Vigencia</th>
-                          <th>Estado</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.vouchers
-                          .slice()
-                          .reverse()
-                          .map((v) => (
-                            <tr key={v.id}>
-                              <td>
-                                <button
-                                  className="text"
-                                  onClick={() => setSelected(v.customerId)}
-                                >
-                                  {
-                                    data.customers.find(
-                                      (c) => c.id === v.customerId,
-                                    )?.name
-                                  }
-                                </button>
-                              </td>
-                              <td>
-                                {cash(v.amount)}
-                                <small>{labels[v.kind]}</small>
-                              </td>
-                              <td className="mono">{v.code}</td>
-                              <td>{date(v.expires)}</td>
-                              <td>
-                                <Pill value={v.status} />
-                              </td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-              </>
+              <VoucherCatalog
+                data={data}
+                select={setSelected}
+                redeem={setRedeemId}
+                configure={(target) => navigate("settings", target)}
+                showReports={() => {
+                  setReportType("investment");
+                  navigate("reports");
+                }}
+              />
             )}{" "}
             {tab === "campaigns" && <CampaignCenter data={data} cmd={cmd} />}{" "}
             {tab === "messages" && <Messages data={data} cmd={cmd} />}{" "}
             {tab === "import" && <Import data={data} refresh={refresh} />}{" "}
-            {tab === "reports" && <ReportCenter />}{" "}
-            {tab === "settings" && <Configuration data={data} cmd={cmd} />}
+            {tab === "reports" && <ReportCenter initialType={reportType} />}{" "}
+            {tab === "history" && admin && <History data={data} />}{" "}
+            {tab === "settings" && (
+              <Configuration data={data} cmd={cmd} onDirty={setConfigDirty} initialTarget={configTarget} />
+            )}
           </main>
           <footer className="panel-footer">
             CLUB MOROWA <span>Hecho para cuidar cada vínculo.</span>
@@ -1422,9 +1834,105 @@ function Panel({
           cmd={cmd}
           close={() => setSelected("")}
           sell={sell}
+          redeem={setRedeemId}
+        />
+      )}
+      {redeemId && (
+        <RedeemVoucher
+          data={data}
+          cmd={cmd}
+          id={redeemId}
+          close={() => setRedeemId("")}
+          sell={sell}
         />
       )}
     </>
+  );
+}
+function InvitationBatches({ refresh }: { refresh: () => Promise<void> }) {
+  type Plan = {
+    count: number;
+    excluded: number;
+    dailyLimit: number;
+    todayQueued: number;
+    fingerprint: string;
+    batch?: {
+      id: string;
+      total: number;
+      remaining: number;
+      queued: number;
+      skipped: number;
+      error?: string;
+    };
+  };
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function load() {
+    const result = await api<Plan>("invite/batch-plan");
+    setPlan(result);
+  }
+  useEffect(() => {
+    let active = true;
+    const update = () => {
+      api<Plan>("invite/batch-plan").then(
+        (result) => { if (active) setPlan(result); },
+        (error: Error) => { if (active) setNotice(error.message); },
+      );
+    };
+    update();
+    const timer = window.setInterval(update, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+  return (
+    <div>
+      {plan?.batch ? (
+        <>
+          <p>
+            Invitaciones programadas: {plan.batch.queued} en cola, {plan.batch.remaining} pendientes
+            {plan.batch.skipped ? `, ${plan.batch.skipped} omitidas por cambios en la cuenta` : ""}.
+          </p>
+          {plan.batch.error && <p role="alert">{plan.batch.error}</p>}
+          <button type="button" disabled={busy} onClick={async () => {
+            if (!confirm("¿Cancelar las invitaciones aún no procesadas? Las que ya están en cola no se cancelan.")) return;
+            setBusy(true);
+            try {
+              await api("invite/batch-cancel", { id: plan.batch!.id });
+              setNotice("Se cancelaron las invitaciones que aún no se habían puesto en cola.");
+              await load();
+              await refresh();
+            } catch (error) {
+              setNotice((error as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}>Cancelar tanda</button>
+        </>
+      ) : (
+        <>
+          <button type="button" disabled={busy || !plan || plan.count === 0} onClick={async () => {
+            if (!plan || !confirm(`Vas a programar ${plan.count} invitaciones, en tandas de hasta ${plan.dailyLimit} por día. ¿Confirmar?`)) return;
+            setBusy(true);
+            try {
+              const result = await api<{ count: number }>("invite/batch-schedule", { fingerprint: plan.fingerprint });
+              setNotice(`${result.count} invitaciones programadas.`);
+              await load();
+              await refresh();
+            } catch (error) {
+              setNotice((error as Error).message);
+              await load().catch((loadError: Error) => setNotice(loadError.message));
+            } finally {
+              setBusy(false);
+            }
+          }}>Invitar a todas las pendientes</button>
+          {plan && <p>
+            {plan.count} disponibles · {plan.todayQueued} de {plan.dailyLimit} puestas en cola hoy.
+            {plan.excluded > 0 && ` ${plan.excluded} no disponibles por envío reciente, email o cuenta para revisar.`}
+          </p>}
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+    </div>
   );
 }
 function Pending({
@@ -1432,18 +1940,21 @@ function Pending({
   cmd,
   select,
   sell,
+  redeem,
   refresh,
 }: {
   data: View;
   cmd: Command;
   select: (id: string) => void;
-  sell: (id: string) => void;
+  sell: (id: string, voucherId?: string) => void;
+  redeem: (id: string) => void;
   refresh: () => Promise<void>;
 }) {
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState("all"),
-    [oldOnly, setOldOnly] = useState(false),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [reviewTicket, setReviewTicket] = useState(""),
+    [reviewed, setReviewed] = useState(false);
   const admin = data.actor.role === "admin";
   type PendingItem = {
     id: string;
@@ -1453,8 +1964,40 @@ function Pending({
     detail: string;
     at: string;
     action: string;
+    voucherId?: string;
   };
   const items: PendingItem[] = [
+    ...data.submissions
+      .filter((t) => ["pending", "more"].includes(t.status))
+      .map((t) => ({
+        id: t.id,
+        cid: t.customerId,
+        type: "purchase",
+        title: t.status === "more" ? "Falta información" : "Compra por aprobar",
+        detail: `${t.pdv}-${t.number} · ${cash(t.amount)} · cargada por la clienta`,
+        at: t.createdAt,
+        action: "Ver foto",
+      })),
+    ...data.vouchers
+      .filter(
+        (v) =>
+          v.status === "redeemed" &&
+          !v.purchaseId &&
+          !data.submissions.some(
+            (t) =>
+              t.voucherId === v.id && ["pending", "more"].includes(t.status),
+          ),
+      )
+      .map((v) => ({
+        id: v.id,
+        cid: v.customerId,
+        type: "purchase",
+        title: "Falta cargar la compra",
+        detail: `${cash(v.amount)} · ${v.code}`,
+        at: v.redeemedAt || v.createdAt || data.now,
+        action: "Cargar compra",
+        voucherId: v.id,
+      })),
     ...data.vouchers
       .filter((v) => v.status === "requested")
       .map((v) => ({
@@ -1475,11 +2018,13 @@ function Pending({
         title:
           c.status === "approval"
             ? "Nueva solicitud de registro"
-            : "Invitación enviada, sin activar",
+            : c.lastInvite ? "Enlace generado, sin activar" : "Sin invitar",
         detail:
           c.status === "approval"
             ? "Revisar datos y habilitar el acceso"
-            : "Pendiente de activar desde el enlace",
+            : c.lastInvite
+              ? "Pendiente de activar desde el enlace"
+              : "Todavía no se generó una invitación",
         at: c.joined,
         action: c.status === "approval" ? "Revisar registro" : "Ver ficha",
       })),
@@ -1494,6 +2039,19 @@ function Pending({
         at: c.account.updatedAt,
         action: "Actualizar cuenta",
       })),
+    ...(admin
+      ? data.customers
+          .filter((c) => c.pendingEmailChange)
+          .map((c) => ({
+            id: "email-" + c.id,
+            cid: c.id,
+            type: "email",
+            title: "Cambio de email por aprobar",
+            detail: `${c.pendingEmailChange!.previousEmail} → ${c.pendingEmailChange!.email}`,
+            at: c.pendingEmailChange!.requestedAt,
+            action: "Revisar",
+          }))
+      : []),
     ...(admin
       ? data.purchases
           .filter((p) => p.status === "annul_pending")
@@ -1531,8 +2089,7 @@ function Pending({
   const visible = items
     .filter(
       (i) =>
-        (filter === "all" || i.type === filter) &&
-        (!oldOnly || age(i.at) > 7) &&
+        (filter === "all" ? i.type !== "pending" : i.type === filter) &&
         norm(
           `${data.customers.find((c) => c.id === i.cid)?.name} ${i.title} ${i.detail}`,
         ).includes(norm(query)),
@@ -1540,6 +2097,7 @@ function Pending({
     .sort((a, b) => a.at.localeCompare(b.at));
   const types = [
     ["all", "Todos"],
+    ["purchase", "Compras"],
     ["voucher", "Vouchers"],
     ["approval", "Registros"],
     ["pending", "Sin activar"],
@@ -1547,57 +2105,22 @@ function Pending({
     ...(admin
       ? [
           ["annul", "Anulaciones"],
+          ["email", "Cambios de email"],
           ["overdue", "+90 días"],
         ]
       : []),
   ];
   return (
     <>
-      <PageTitle
-        kicker="EL CLUB, AL DÍA"
-        title="Todo empieza por acá."
-        subtitle="Un espacio compartido para resolver lo que necesita atención."
-      >
+      <div className="row">
         <button onClick={() => void refresh()}>
           <Clock size={16} />
           Actualizar
         </button>
-      </PageTitle>
-      <div className="stats">
-        <Stat
-          title="Pendientes de atención"
-          value={items.length}
-          icon={<Bell />}
-        />
-        <Stat
-          title="Vouchers solicitados"
-          value={items.filter((i) => i.type === "voucher").length}
-          icon={<Ticket />}
-        />
-        <Stat
-          title="Registros por revisar"
-          value={items.filter((i) => i.type === "approval").length}
-          icon={<Users />}
-        />
-        <Stat
-          title="Más de 7 días"
-          value={items.filter((i) => age(i.at) > 7).length}
-          icon={<Clock />}
-        />
+        <button onClick={() => setReviewed(true)}>Ver compras revisadas</button>
+        {admin && filter === "pending" && <InvitationBatches refresh={refresh} />}
       </div>
       <section className="card pending-card">
-        <header>
-          <div>
-            <h2>
-              Bandeja de pendientes{" "}
-              <span className="count">{visible.length}</span>
-            </h2>
-            <p className="muted">Los más antiguos aparecen primero.</p>
-          </div>
-          <CheckBox checked={oldOnly} onChange={setOldOnly}>
-            Solo más de 7 días
-          </CheckBox>
-        </header>
         <div className="search">
           <Search size={18} />
           <input
@@ -1626,7 +2149,7 @@ function Pending({
               {name}
               <span>
                 {key === "all"
-                  ? items.length
+                  ? items.filter((i) => i.type !== "pending").length
                   : items.filter((i) => i.type === key).length}
               </span>
             </button>
@@ -1661,7 +2184,18 @@ function Pending({
                   </small>
                 </div>
                 <div className="pending-actions">
-                  {i.type === "approval" && data.actor.role === "admin" ? (
+                  {i.type === "email" && admin ? (
+                    <>
+                      <button className="small" onClick={() => {
+                        if (confirm(`¿Aprobar el cambio de email de ${c.name}? Se cerrarán sus sesiones activas.`))
+                          void cmd("customer.email.approve", { customerId: c.id });
+                      }}>Aprobar</button>
+                      <button className="small" onClick={() => {
+                        if (confirm(`¿Rechazar el cambio de email de ${c.name}?`))
+                          void cmd("customer.email.reject", { customerId: c.id });
+                      }}>Rechazar</button>
+                    </>
+                  ) : i.type === "approval" && data.actor.role === "admin" ? (
                     <>
                       <ApproveRegistration cid={i.cid} cmd={cmd} />
                       <button className="small" onClick={() => select(i.cid)}>
@@ -1672,7 +2206,13 @@ function Pending({
                     <button
                       className="small"
                       onClick={() =>
-                        i.type === "voucher" ? sell(i.cid) : select(i.cid)
+                        i.type === "purchase"
+                          ? i.voucherId
+                            ? sell(i.cid, i.voucherId)
+                            : setReviewTicket(i.id)
+                          : i.type === "voucher"
+                            ? redeem(i.id)
+                            : select(i.cid)
                       }
                     >
                       {i.action}
@@ -1691,7 +2231,26 @@ function Pending({
                         }
                       }}
                     >
-                      Reenviar invitación
+                      {data.customers.find((customer) => customer.id === i.cid)?.lastInvite
+                        ? "Reenviar invitación"
+                        : "Enviar invitación"}
+                    </button>
+                  )}
+                  {i.voucherId && admin && (
+                    <button
+                      className="text small"
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "¿Anular este canje? El voucher volverá a estar disponible si todavía está vigente.",
+                          )
+                        )
+                          void cmd("voucher.redemption_cancel", {
+                            id: i.voucherId,
+                          });
+                      }}
+                    >
+                      Anular canje
                     </button>
                   )}
                 </div>
@@ -1700,19 +2259,138 @@ function Pending({
           })}
           {!visible.length && (
             <Empty>
-              {query || filter !== "all" || oldOnly
+              {query || filter !== "all"
                 ? "No hay pendientes con estos filtros."
                 : "¡Todo al día! No hay pendientes para resolver."}
             </Empty>
           )}
         </div>
       </section>
-      <div className="note subtle">
-        <ShieldCheck size={18} />
-        Cuando alguien del equipo resuelve un pendiente, se actualiza para
-        todas.
-      </div>
+      {reviewTicket && (
+        <Modal title="Revisar compra" close={() => setReviewTicket("")}>
+          <TicketRequests
+            data={data}
+            ticketId={reviewTicket}
+            cmd={async (action, input) => {
+              const ok = await cmd(action, input);
+              if (ok && action === "ticket.resolve") setReviewTicket("");
+              return ok;
+            }}
+          />
+        </Modal>
+      )}
+      {reviewed && (
+        <Modal title="Compras revisadas" close={() => setReviewed(false)}>
+          <TicketRequests data={data} cmd={cmd} reviewedOnly />
+        </Modal>
+      )}
     </>
+  );
+}
+function RedeemVoucher({
+  data,
+  cmd,
+  id,
+  close,
+  sell,
+}: {
+  data: View;
+  cmd: Command;
+  id: string;
+  close: () => void;
+  sell: (customerId: string, voucherId: string) => void;
+}) {
+  const [showCode, setShowCode] = useState(false),
+    [authorize, setAuthorize] = useState(false),
+    [busy, setBusy] = useState(false);
+  const voucher = data.vouchers.find((v) => v.id === id);
+  const customer = data.customers.find((c) => c.id === voucher?.customerId);
+  if (!voucher || !customer) return null;
+  const restricted = ["Vencida", "Bloqueada"].includes(customer.accountStatus);
+  const valid =
+    customer.status === "active" &&
+    ["available", "requested"].includes(voucher.status) &&
+    voucher.expires > data.now &&
+    (!voucher.requestExpires || voucher.requestExpires > data.now);
+  const barcode = (data.config as Config).barcodeImages?.[
+    String(voucher.amount)
+  ];
+  async function redeemNow(loadPurchase: boolean) {
+    setBusy(true);
+    if (
+      await cmd("voucher.redeem", {
+        id,
+        authorizeAccount: restricted && authorize,
+      })
+    ) {
+      close();
+      if (loadPurchase) sell(customer!.id, id);
+    }
+    setBusy(false);
+  }
+  return (
+    <Modal title="Canjear en caja" close={close}>
+      <h2>{customer.name}</h2>
+      <p>
+        {voucher.percent ? `${voucher.percent}%` : cash(voucher.amount)} ·{" "}
+        {voucher.code}
+      </p>
+      <p>
+        Compra mínima {cash(voucher.min)} · Vence{" "}
+        {date(voucher.requestExpires || voucher.expires)}
+      </p>
+      {!valid && <p className="note bad">Voucher vencido o no disponible.</p>}
+      {restricted && (
+        <div className="note warn">
+          Cuenta corriente {customer.accountStatus.toLowerCase()}.
+          {data.actor.role === "admin" && (
+            <CheckBox checked={authorize} onChange={setAuthorize}>
+              Ya regularizó su cuenta: autorizo el canje.
+            </CheckBox>
+          )}
+        </div>
+      )}
+      <button type="button" onClick={() => setShowCode(true)}>
+        Ver código
+      </button>
+      {showCode &&
+        (barcode ? (
+          <img
+            src={barcode}
+            alt={`Código de barras de ${cash(voucher.amount)}`}
+            style={{ display: "block", maxWidth: "100%", margin: "16px auto" }}
+          />
+        ) : (
+          <p className="note warn">
+            Falta cargar el código de barras de este voucher.
+          </p>
+        ))}
+      <div className="row">
+        <button
+          className="primary"
+          type="button"
+          disabled={
+            busy ||
+            !valid ||
+            (restricted && (data.actor.role !== "admin" || !authorize))
+          }
+          onClick={() => void redeemNow(true)}
+        >
+          Ya lo escaneé, cargar la compra
+        </button>
+        <button
+          type="button"
+          disabled={
+            busy ||
+            !valid ||
+            (restricted && (data.actor.role !== "admin" || !authorize))
+          }
+          onClick={() => void redeemNow(false)}
+        >
+          Dejar la compra para después
+        </button>
+      </div>
+    </Modal>
   );
 }
 function Stat({
@@ -1784,22 +2462,60 @@ function Customers({
 }) {
   const [q, setQ] = useState(""),
     [status, setStatus] = useState("all"),
+    [accountFilter, setAccountFilter] = useState("all"),
+    [expiringOnly, setExpiringOnly] = useState(false),
+    [sort, setSort] = useState<"name" | "points" | "joined">("name"),
+    [descending, setDescending] = useState(false),
+    [page, setPage] = useState(0),
     [add, setAdd] = useState(false);
-  const rows = useCustomerSearch(data, q).filter(
-    (c) => status === "all" || c.status === status,
+  const now = Date.now();
+  const expiringCustomers = new Set(
+    data.lots
+      .filter(
+        (lot) =>
+          !lot.expired &&
+          lot.remaining > 0 &&
+          Date.parse(lot.expires) > now &&
+          Date.parse(lot.expires) <= now + 30 * 24 * 60 * 60 * 1000,
+      )
+      .map((lot) => lot.customerId),
   );
+  const rows = useCustomerSearch(data, q)
+    .filter(
+      (c) =>
+        (status === "all" || c.status === status) &&
+        (accountFilter === "all" ||
+          (accountFilter === "with"
+            ? !!c.hasAccount
+            : c.accountStatus === accountFilter)) &&
+        (!expiringOnly || expiringCustomers.has(c.id)),
+    )
+    .sort((a, b) => {
+      const value =
+        sort === "points"
+          ? a.points - b.points
+          : sort === "joined"
+            ? a.joined.localeCompare(b.joined)
+            : a.name.localeCompare(b.name, "es", { sensitivity: "base" });
+      return (descending ? -1 : 1) * value;
+    });
+  const currentPage = Math.min(
+    page,
+    Math.max(0, Math.ceil(rows.length / 50) - 1),
+  );
+  const pageRows = rows.slice(currentPage * 50, currentPage * 50 + 50);
+  const sortBy = (key: typeof sort) => {
+    setDescending(sort === key ? !descending : false);
+    setSort(key);
+    setPage(0);
+  };
+  useEffect(() => setPage(0), [q, status, accountFilter, expiringOnly]);
   return (
     <>
-      <PageTitle
-        kicker="CADA CLIENTA CUENTA"
-        title="Clientas"
-        subtitle="Sus beneficios, sus compras y su vínculo con Morowa."
-      >
-        <button className="primary" onClick={() => setAdd(true)}>
-          <Plus size={17} />
-          Nueva clienta
-        </button>
-      </PageTitle>
+      <button className="primary" onClick={() => setAdd(true)}>
+        <Plus size={17} />
+        Nueva clienta
+      </button>
       <section className="card">
         <div className="toolbar">
           <div className="search">
@@ -1812,33 +2528,93 @@ function Customers({
             />
           </div>
           <select
-            aria-label="Estado de clienta"
+            aria-label="Estado del Club"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
-            <option value="all">Todos los estados</option>
+            <option value="all">Club: todas</option>
             {["active", "pending", "approval", "blocked"].map((s) => (
               <option key={s} value={s}>
                 {labels[s]}
               </option>
             ))}
           </select>
+          <select
+            aria-label="Cuenta corriente"
+            value={accountFilter}
+            onChange={(e) => setAccountFilter(e.target.value)}
+          >
+            <option value="all">Cuenta corriente: todas</option>
+            <option value="with">Con cuenta corriente</option>
+            <option value="Activa">Activa</option>
+            <option value="Vencida">Vencida</option>
+            <option value="Bloqueada">Bloqueada</option>
+            <option value="Sin cuenta corriente">Sin cuenta corriente</option>
+          </select>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={expiringOnly}
+              onChange={(e) => setExpiringOnly(e.target.checked)}
+            />
+            Puntos por vencer
+          </label>
+          <button
+            type="button"
+            className="text"
+            onClick={() => {
+              setQ("");
+              setStatus("all");
+              setAccountFilter("all");
+              setExpiringOnly(false);
+            }}
+          >
+            Limpiar filtros
+          </button>
         </div>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Clienta</th>
+                <th>
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => sortBy("name")}
+                  >
+                    Clienta
+                  </button>
+                </th>
                 <th>Club</th>
-                <th>Puntos</th>
+                <th>
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => sortBy("points")}
+                  >
+                    Puntos
+                  </button>
+                </th>
                 <th>Cuenta corriente</th>
-                <th>Alta</th>
+                <th>
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => sortBy("joined")}
+                  >
+                    Alta
+                  </button>
+                </th>
                 <th />
               </tr>
             </thead>
             <tbody>
-              {rows.map((c) => (
-                <tr key={c.id}>
+              {pageRows.map((c) => (
+                <tr
+                  key={c.id}
+                  onClick={() => select(c.id)}
+                  style={{ cursor: "pointer" }}
+                >
                   <td>
                     <strong>{c.name}</strong>
                     <small>{c.email || "Sin email"}</small>
@@ -1848,15 +2624,24 @@ function Customers({
                   </td>
                   <td>
                     <b>{c.points}</b>
-                    <small>{c.pendingPoints} pendientes</small>
+                    {c.pendingPoints > 0 && (
+                      <small>{c.pendingPoints} pendientes</small>
+                    )}
                   </td>
                   <td>
-                    <Pill value={c.accountStatus} />
+                    {c.hasAccount ? <Pill value={c.accountStatus} /> : "—"}
                   </td>
                   <td>{date(c.joined)}</td>
                   <td>
-                    <button className="text" onClick={() => select(c.id)}>
-                      Ver ficha <ArrowRight size={15} />
+                    <button
+                      className="text"
+                      aria-label={`Ver ficha de ${c.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        select(c.id);
+                      }}
+                    >
+                      <ArrowRight size={15} />
                     </button>
                   </td>
                 </tr>
@@ -1865,6 +2650,29 @@ function Customers({
           </table>
         </div>
         {!rows.length && <Empty>No hay clientas con estos filtros.</Empty>}
+        {rows.length > 0 && (
+          <div className="row">
+            <span>
+              Mostrando {currentPage * 50 + 1} a{" "}
+              {Math.min((currentPage + 1) * 50, rows.length)} de {rows.length}{" "}
+              clientas
+            </span>
+            <button
+              type="button"
+              disabled={currentPage === 0}
+              onClick={() => setPage(currentPage - 1)}
+            >
+              Anterior
+            </button>
+            <button
+              type="button"
+              disabled={(currentPage + 1) * 50 >= rows.length}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              Siguiente
+            </button>
+          </div>
+        )}
       </section>
       {add && (
         <Modal title="Nueva clienta" close={() => setAdd(false)}>
@@ -1928,28 +2736,58 @@ function Sale({
   data,
   cmd,
   initial,
+  initialVoucher,
 }: {
   data: View;
   cmd: Command;
   initial: string;
+  initialVoucher: string;
 }) {
   const cfg = data.config as Config;
   const [cid, setCid] = useState(initial),
     [q, setQ] = useState(""),
-    [pdv, setPdv] = useState(cfg.pdv[0]),
+    [pdv, setPdv] = useState(defaultPointOfSale(cfg.pdv, cfg.defaultPdv)),
     [number, setNumber] = useState(""),
     [amount, setAmount] = useState(""),
-    [voucher, setVoucher] = useState(""),
+    [voucher, setVoucher] = useState(initialVoucher),
     [done, setDone] = useState(false),
+    [doneReview, setDoneReview] = useState(false),
     [confirm, setConfirm] = useState(false),
+    [authorizeAccount, setAuthorizeAccount] = useState(false),
     [busy, setBusy] = useState(false);
+  const [campaignPreview, setCampaignPreview] = useState<{
+    customerId: string;
+    campaigns: { name: string; multiplier: number }[];
+    error?: string;
+  } | null>(null);
+  const [campaignRetry, setCampaignRetry] = useState(0);
+  useEffect(() => {
+    if (!cid) return;
+    let active = true;
+    setCampaignPreview(null);
+    api<{ name: string; multiplier: number }[]>(
+      `campaigns/eligible?customerId=${encodeURIComponent(cid)}`,
+    ).then(
+      (campaigns) => active && setCampaignPreview({ customerId: cid, campaigns }),
+      (error: Error) => active && setCampaignPreview({ customerId: cid, campaigns: [], error: error.message }),
+    );
+    return () => { active = false; };
+  }, [cid, data.now, campaignRetry]);
   const c = data.customers.find((c) => c.id === cid);
+  const accountRestricted =
+    !!c && ["Vencida", "Bloqueada"].includes(c.accountStatus);
   const matched = useCustomerSearch(data, q);
   const options = data.vouchers.filter(
     (v) =>
       v.customerId === cid &&
-      ["available", "requested"].includes(v.status) &&
-      v.expires > data.now,
+      ((["available", "requested"].includes(v.status) &&
+        v.expires > data.now) ||
+        (v.status === "redeemed" &&
+          !v.purchaseId &&
+          !data.submissions.some(
+            (t) =>
+              t.voucherId === v.id && ["pending", "more"].includes(t.status),
+          ))),
   );
   const catalogIndex = voucher.startsWith("catalog:")
     ? Number(voucher.slice(8))
@@ -1965,16 +2803,17 @@ function Sale({
         code: "canje de " + cat.points + " puntos",
       }
     : options.find((v) => v.id === voucher);
-  const discount = v?.percent
-    ? Math.round(Number(amount) * v.percent) / 100
-    : v?.amount || 0;
-  const paid = Number(amount) - discount,
-    mult = Math.max(
-      1,
-      ...data.campaigns
-        .filter((c) => !c.paused && c.from <= data.now && c.to >= data.now)
-        .map((c) => c.multiplier),
-    );
+  const {
+    paid,
+    amount: equivalent,
+    discount,
+  } = purchaseTotals(Number(amount) || 0, v);
+  const pendingVoucher = options.find(
+    (item) => item.id === voucher && item.status === "redeemed",
+  );
+  const needsReview = !!pendingVoucher && equivalent < pendingVoucher.min;
+  const previewReady = campaignPreview?.customerId === cid && !campaignPreview.error;
+  const mult = previewReady ? campaignPreview.campaigns[0]?.multiplier || 1 : 1;
   const points =
     c?.status === "active"
       ? (cfg.rounding === "down"
@@ -1986,19 +2825,16 @@ function Sale({
         mult
       : 0;
   const suggested = options
-    .filter((v) => v.min <= Number(amount) && v.amount < Number(amount))
+    .filter((v) => v.min <= purchaseTotals(Number(amount) || 0, v).amount)
     .sort((a, b) => b.amount - a.amount)[0];
   return (
     <>
-      <PageTitle
-        kicker="UNA COMPRA, UN NUEVO BENEFICIO"
-        title="Cargar compra"
-        subtitle="Revisá el resumen antes de registrar el ticket."
-      />
       {done && (
         <div className="note good">
           <CheckCircle2 size={20} />
-          Compra registrada. Los puntos y el voucher ya están actualizados.
+          {doneReview
+            ? "Compra enviada para revisión de la administradora. Los puntos se acreditarán al aprobarla."
+            : "Compra registrada. Los puntos y el voucher ya están actualizados."}
         </div>
       )}
       <div className="sale-grid">
@@ -2028,6 +2864,7 @@ function Sale({
                   setCid(x.id);
                   setQ(x.name);
                   setVoucher("");
+                  setAuthorizeAccount(false);
                   setDone(false);
                 }}
               >
@@ -2048,6 +2885,23 @@ function Sale({
             <div className="note subtle">
               <Pill value={c.status} />
               {c.points} puntos disponibles
+            </div>
+          )}
+          {accountRestricted && (
+            <div className="note warn">
+              <p>Cuenta corriente {c?.accountStatus.toLowerCase()}.</p>
+              {data.actor.role === "admin" ? (
+                <CheckBox
+                  checked={authorizeAccount}
+                  onChange={setAuthorizeAccount}
+                >
+                  Ya regularizó su cuenta: autorizo cargar la compra.
+                </CheckBox>
+              ) : (
+                <p>
+                  Consultá a la administradora para autorizar esta operación.
+                </p>
+              )}
             </div>
           )}
           <div className="separator" />
@@ -2079,7 +2933,7 @@ function Sale({
           <small className="muted mono">
             Ticket completo: {pdv}-{number.padStart(8, "0")}
           </small>
-          <Field label="Importe del ticket, antes del voucher">
+          <Field label="Total pagado (como figura en el ticket)">
             <input
               type="number"
               min="0.01"
@@ -2111,7 +2965,7 @@ function Sale({
                 cat.enabled !== false &&
                 c &&
                 cat.points <= c.points &&
-                Number(amount) >= cat.min ? (
+                purchaseTotals(Number(amount) || 0, cat).amount >= cat.min ? (
                   <option key={"catalog:" + i} value={"catalog:" + i}>
                     {cat.points} puntos por {cash(cat.amount)} · mín.{" "}
                     {cash(cat.min)}
@@ -2138,7 +2992,6 @@ function Sale({
           )}
         </section>
         <section className="card summary-card">
-          <span className="eyebrow">TODO CLARO ANTES DE CONFIRMAR</span>
           <h2>Resumen de la compra</h2>
           <div className="receipt-icon">
             <ShoppingBag size={38} strokeWidth={1.2} />
@@ -2148,21 +3001,24 @@ function Sale({
             <strong>{c?.name || "Sin seleccionar"}</strong>
           </div>
           <div className="line-item">
-            <span>Importe</span>
-            <strong>{cash(Number(amount) || 0)}</strong>
-          </div>
-          <div className="line-item">
-            <span>Voucher</span>
+            <span>Voucher usado</span>
             <strong>− {cash(discount)}</strong>
           </div>
           <div className="line-item total">
-            <span>Total a pagar</span>
+            <span>Total pagado</span>
             <strong>{cash(Math.max(0, paid) || 0)}</strong>
           </div>
+          {v && equivalent >= v.min && (
+            <p className="muted">Cumple la compra mínima de {cash(v.min)}.</p>
+          )}
           <div className="earned">
             <Heart size={19} />
-            Suma <b>{Math.max(0, points) || 0} puntos</b>
+            {cid && !previewReady ? "Calculando puntos…" : <>Suma <b>{Math.max(0, points) || 0} puntos</b></>}
           </div>
+          {campaignPreview?.error && <p className="note warn">No se pudo calcular la campaña: {campaignPreview.error}. <button onClick={() => setCampaignRetry((value) => value + 1)}>Reintentar</button></p>}
+          {previewReady && campaignPreview.campaigns.length > 0 && (
+            <p>Estimación con puntos x{mult}: {campaignPreview.campaigns.map((campaign) => campaign.name).join(", ")}.</p>
+          )}
           {c && c.status !== "active" && (
             <p className="note warn">
               La compra se registra. Si activa su cuenta dentro de 30 días,
@@ -2170,26 +3026,30 @@ function Sale({
               ahora no puede canjear.
             </p>
           )}
-          {v && Number(amount) < v.min && (
-            <p className="note bad">La compra mínima es {cash(v.min)}.</p>
+          {v && equivalent < v.min && (
+            <p className="note warn">
+              {needsReview
+                ? "La compra quedará en revisión de la administradora."
+                : `La compra mínima es ${cash(v.min)}.`}
+            </p>
           )}
           <button
             className="primary full"
             disabled={
               !cid ||
+              !previewReady ||
               !number ||
               !amount ||
               paid <= 0 ||
-              (!!v && Number(amount) < v.min) ||
+              (!!v && equivalent < v.min && !needsReview) ||
+              (accountRestricted &&
+                (data.actor.role !== "admin" || !authorizeAccount)) ||
               done
             }
             onClick={() => setConfirm(true)}
           >
             Revisar y registrar <ArrowRight size={17} />
           </button>
-          <small className="muted center">
-            La operación queda registrada en la auditoría.
-          </small>
         </section>
       </div>
       {confirm && (
@@ -2202,7 +3062,11 @@ function Sale({
           </p>
           <h1>{cash(paid)}</h1>
           <p>
-            Se acreditarán {points} puntos.{v ? ` Se canjeará ${v.code}.` : ""}
+            {needsReview
+              ? "La compra requiere aprobación de la administradora. "
+              : ""}
+            Se acreditarán aproximadamente {points} puntos según las campañas vigentes al registrar la compra.
+            {v && !pendingVoucher ? ` Se canjeará ${v.code}.` : ""}
             {cat ? ` Se descontarán ${cat.points} puntos.` : ""}
           </p>
           <button
@@ -2210,20 +3074,26 @@ function Sale({
             disabled={busy}
             onClick={async () => {
               setBusy(true);
+              const input = {
+                customerId: cid,
+                pdv,
+                number,
+                amount: Number(amount),
+                voucherId:
+                  catalogIndex === undefined ? voucher || undefined : undefined,
+                catalogIndex,
+                accepted: true,
+                authorizeAccount: accountRestricted && authorizeAccount,
+              };
               if (
-                await cmd("purchase.create", {
-                  customerId: cid,
-                  pdv,
-                  number,
-                  amount: Number(amount),
-                  voucherId:
-                    catalogIndex === undefined
-                      ? voucher || undefined
-                      : undefined,
-                  catalogIndex,
-                  accepted: true,
-                })
+                await cmd(
+                  needsReview ? "ticket.submitStaff" : "purchase.create",
+                  needsReview
+                    ? { ...input, date: data.now.slice(0, 10) }
+                    : input,
+                )
               ) {
+                setDoneReview(needsReview);
                 setDone(true);
                 setConfirm(false);
               }
@@ -2243,29 +3113,39 @@ function CustomerDetail({
   cmd,
   close,
   sell,
+  redeem,
 }: {
   data: View;
   cid: string;
   cmd: Command;
   close: () => void;
   sell: (id: string) => void;
+  redeem: (id: string) => void;
 }) {
   const c = data.customers.find((c) => c.id === cid)!;
   const [tab, setTab] = useState("overview"),
     [action, setAction] = useState<any>(null),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [editingDetails, setEditingDetails] = useState(false),
+    [authorizeAccount, setAuthorizeAccount] = useState(false);
   if (!c) return null;
   const bands = ("bands" in c.account ? c.account.bands : []) as number[];
   const admin = data.actor.role === "admin";
+  const accountRestricted = ["Vencida", "Bloqueada"].includes(c.accountStatus);
   const purchases = data.purchases
     .filter((p) => p.customerId === cid)
     .slice()
     .reverse();
+  const nameParts = c.name.includes(",")
+    ? c.name.split(",").map((part) => part.trim())
+    : [c.name.trim().split(/\s+/).slice(-1).join(" "), c.name.trim().split(/\s+/).slice(0, -1).join(" ")];
   return (
-    <Modal title={c.name} close={close}>
+    <Modal title={c.name} close={() => {
+      if (!editingDetails || confirm("¿Descartar los cambios de datos?")) close();
+    }}>
       <div className="row">
-        <Pill value={c.status} />
-        <Pill value={c.accountStatus} />
+        <span>Club: <Pill value={c.status} /></span>
+        <span>Cta. cte.: <Pill value={c.accountStatus} /></span>
         <span>
           {c.points} puntos · {c.pendingPoints} pendientes
         </span>
@@ -2281,7 +3161,11 @@ function CustomerDetail({
           <button
             key={key}
             className={tab === key ? "selected" : ""}
-            onClick={() => setTab(key)}
+            onClick={() => {
+              if (editingDetails && key !== tab && !confirm("¿Descartar los cambios de datos?")) return;
+              if (key !== tab) setEditingDetails(false);
+              setTab(key);
+            }}
           >
             {title}
           </button>
@@ -2299,17 +3183,74 @@ function CustomerDetail({
           </p>
           <p className="muted">
             Bases aceptadas: {date(c.acceptedAt)}
+            {c.acceptedAt && <> · versión {c.termsVersion || "No registrada"}</>}
+            <br />
+            Privacidad: versión {c.privacyVersion || "No registrada"}
             <br />
             Email: {c.emailConsent ? "Acepta" : "No acepta"} · WhatsApp:{" "}
             {c.whatsappConsent ? "Acepta" : "No acepta"}
           </p>
+          {editingDetails ? (
+            <form onSubmit={async (event) => {
+              event.preventDefault();
+              const values = Object.fromEntries(new FormData(event.currentTarget));
+              if (await cmd("customer.details", { customerId: cid, ...values })) {
+                setEditingDetails(false);
+                setNotice("Datos actualizados.");
+              }
+            }}>
+              <div className="two-col">
+                <Field label="Nombre"><input name="firstName" required defaultValue={c.firstName || nameParts[1]} /></Field>
+                <Field label="Apellido"><input name="lastName" required defaultValue={c.lastName || nameParts[0]} /></Field>
+                <Field label="Celular con código de área"><input name="phone" defaultValue={c.phone} placeholder="+54 9 261 555-1234" /></Field>
+                <Field label="Cumpleaños (DD/MM)"><input name="birthday" defaultValue={c.birthday} placeholder="DD/MM" /></Field>
+                <Field label="Nombre en Ninox"><input name="ninox" maxLength={200} defaultValue={c.ninox} /></Field>
+              </div>
+              <div className="row">
+                <button className="primary" type="submit">Guardar datos</button>
+                <button type="button" onClick={() => { if (confirm("¿Descartar los cambios de datos?")) setEditingDetails(false); }}>Cancelar</button>
+              </div>
+            </form>
+          ) : <button type="button" onClick={() => setEditingDetails(true)}>Editar datos</button>}
+          {c.pendingEmailChange ? (
+            <p className="note warn">Cambio de email pendiente de aprobación: {c.pendingEmailChange.email}.</p>
+          ) : !admin && (
+            <form onSubmit={async (event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const values = new FormData(form);
+              if (await cmd("customer.email.request", { customerId: cid, email: values.get("email") })) {
+                form.reset();
+                setNotice("Solicitud enviada a administración.");
+              }
+            }}>
+              <Field label="Solicitar cambio de email"><input name="email" type="email" required /></Field>
+              <button type="submit">Solicitar aprobación</button>
+            </form>
+          )}
           {c.status === "active" && (
             <section className="card">
               <h3>Canjear puntos en el local</h3>
+              {accountRestricted && (
+                <div className="note warn">
+                  Cuenta corriente {c.accountStatus.toLowerCase()}.
+                  {admin && (
+                    <CheckBox
+                      checked={authorizeAccount}
+                      onChange={setAuthorizeAccount}
+                    >
+                      Ya regularizó su cuenta: autorizo el canje.
+                    </CheckBox>
+                  )}
+                </div>
+              )}
               {data.config.catalog.map((v, i) =>
                 v.enabled !== false && v.points <= c.points ? (
                   <button
                     key={i}
+                    disabled={
+                      accountRestricted && (!admin || !authorizeAccount)
+                    }
                     onClick={() => {
                       if (
                         confirm(
@@ -2320,6 +3261,8 @@ function CustomerDetail({
                           customerId: cid,
                           catalogIndex: i,
                           accepted: true,
+                          authorizeAccount:
+                            accountRestricted && authorizeAccount,
                         });
                     }}
                   >
@@ -2358,7 +3301,7 @@ function CustomerDetail({
                     });
                     await navigator.clipboard.writeText(r.link);
                     setNotice(
-                      "Enlace de activación copiado. Vence en 4 horas.",
+                      "Enlace de activación copiado. Vence en 48 horas.",
                     );
                   } catch (e) {
                     setNotice((e as Error).message);
@@ -2405,7 +3348,7 @@ function CustomerDetail({
                 Pidió cuenta corriente
               </button>
             )}
-            {c.lastInvite && (
+            {c.status === "pending" && c.lastInvite && (
               <p>
                 Invitación enviada hace{" "}
                 {Math.max(
@@ -2531,6 +3474,7 @@ function CustomerDetail({
               </div>
               <p>
                 {date(p.createdAt)} · Pagó {cash(p.paid)} · {p.points} puntos
+                {p.multiplierCampaigns?.length ? ` · x${p.multiplierCampaigns[0].multiplier}: ${p.multiplierCampaigns.map((campaign) => campaign.name).join(", ")}` : ""}
               </p>
               {p.status === "active" &&
                 (Date.parse(data.now) - Date.parse(p.createdAt)) / 864e5 <=
@@ -2591,6 +3535,32 @@ function CustomerDetail({
             });
           }}
         >
+          <div className="row">
+            <span>Estado de cuenta corriente:</span>
+            <Pill value={c.accountStatus} />
+          </div>
+          {admin && c.hasAccount && (
+            <Field label="Cambiar estado de cuenta corriente">
+              <select
+                value={c.accountStatus}
+                onChange={(e) => {
+                  if (
+                    confirm(
+                      `¿Cambiar el estado de la cuenta a ${e.target.value}?`,
+                    )
+                  )
+                    void cmd("account.state", {
+                      customerId: cid,
+                      state: e.target.value,
+                    });
+                }}
+              >
+                <option value="Activa">Activa</option>
+                <option value="Vencida">Vencida</option>
+                <option value="Bloqueada">Bloqueada</option>
+              </select>
+            </Field>
+          )}
           <p>
             Saldo total: <b>{cash(bands.reduce((a, b) => a + b, 0))}</b>
           </p>
@@ -2603,6 +3573,7 @@ function CustomerDetail({
                     type="number"
                     min="0"
                     step="0.01"
+                    disabled={!admin || !c.hasAccount}
                     defaultValue={bands[i] || 0}
                   />
                 </Field>
@@ -2610,7 +3581,9 @@ function CustomerDetail({
             )}
           </div>
           <small>Actualizado el {date(c.account.updatedAt)}</small>
-          <button className="primary">Actualizar cuenta</button>
+          <button className="primary" disabled={!admin || !c.hasAccount}>
+            Actualizar cuenta
+          </button>
         </form>
       )}
       {tab === "vouchers" && (
@@ -2641,33 +3614,15 @@ function CustomerDetail({
                     Cancelar solicitud
                   </button>
                 )}
+                {["available", "requested"].includes(v.status) && (
+                  <button onClick={() => redeem(v.id)}>Canjear en caja</button>
+                )}
               </div>
             ))}
         </>
       )}
       {tab === "history" && (
-        <>
-          {data.lots
-            .filter((l) => l.customerId === cid)
-            .map((l) => (
-              <div className="line-item" key={l.id}>
-                <span>
-                  {date(l.createdAt)} · {l.issued} puntos emitidos
-                  <small>Vencimiento: {date(l.expires)}</small>
-                </span>
-                <b>{l.expired ? "Vencidos" : `${l.remaining} disponibles`}</b>
-              </div>
-            ))}
-          {admin &&
-            data.audit
-              .filter((a) => a.target === cid)
-              .slice(0, 20)
-              .map((a) => (
-                <small key={a.id}>
-                  {date(a.at)} · {a.action}
-                </small>
-              ))}
-        </>
+        <History data={data} customerId={cid} />
       )}
       {action && (
         <section className="card soft">
@@ -2722,18 +3677,14 @@ function Campaigns({ data, cmd }: { data: View; cmd: Command }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <PageTitle
-        kicker="MÁS MOTIVOS PARA VOLVER"
-        title="Campañas"
-        subtitle="Programá puntos dobles o triples. Si coinciden, se aplica el mayor beneficio."
-      >
-        {data.actor.role === "admin" && (
+      {data.actor.role === "admin" && (
+        <div className="row" style={{ justifyContent: "flex-end" }}>
           <button className="primary" onClick={() => setOpen(true)}>
             <Plus size={17} />
             Nueva campaña
           </button>
-        )}
-      </PageTitle>
+        </div>
+      )}
       {data.campaigns.map((c) => (
         <section className="card" key={c.id}>
           <div className="row between">
@@ -2812,176 +3763,229 @@ function Campaigns({ data, cmd }: { data: View; cmd: Command }) {
   );
 }
 function Messages({ data, cmd }: { data: View; cmd: Command }) {
-  const [open, setOpen] = useState(false);
-  const grouped = new Map<string, View["messages"]>();
-  for (const m of data.messages) {
-    const key = m.title + "|" + m.createdAt;
-    grouped.set(key, [...(grouped.get(key) || []), m]);
-  }
+  const [open, setOpen] = useState(false),
+    [query, setQuery] = useState(""),
+    [problemsOnly, setProblemsOnly] = useState(false),
+    [page, setPage] = useState(1),
+    [selected, setSelected] = useState<MessageHistoryItem | null>(null);
+  const history = messageHistory(data);
+  const problem = (item: MessageHistoryItem) =>
+    !!item.outbox &&
+    ["pending", "bounced", "failed"].includes(item.outbox.status);
+  const problems = history.filter(problem).length;
+  const filtered = history.filter(
+    (item) =>
+      (!problemsOnly || problem(item)) &&
+      `${item.customerName} ${item.email} ${item.title}`
+        .toLocaleLowerCase("es-AR")
+        .includes(query.trim().toLocaleLowerCase("es-AR")),
+  );
+  const pages = Math.max(1, Math.ceil(filtered.length / 50));
+  const currentPage = Math.min(page, pages);
   return (
     <>
-      <PageTitle
-        kicker="CONVERSACIONES QUE ACERCAN"
-        title="Mensajes"
-        subtitle="Novedades en el portal y seguimiento de lectura."
-      >
+      <div className="row">
         <button className="primary" onClick={() => setOpen(true)}>
-          <Plus size={17} />
-          Nuevo mensaje
+          <Plus size={17} /> Nuevo mensaje
         </button>
-      </PageTitle>
-      <div className="stats">
-        <Stat
-          title="Mensajes en el portal"
-          value={data.messages.length}
-          icon={<Mail />}
-        />
-        <Stat
-          title="Lecturas confirmadas"
-          value={data.messages.filter((m) => m.readAt).length}
-          icon={<Check />}
-        />
-        <Stat
-          title="Emails sin enviar"
-          value={data.outbox.filter((o) => o.status !== "sent").length}
-          icon={<Clock />}
-        />
       </div>
-      <MessageComposer cmd={cmd} />
-      <section className="card">
-        {[...grouped].reverse().map(([key, items]) => (
-          <details key={key}>
-            <summary>
-              {items[0].title}{" "}
-              <span className="muted">
-                · Leído por {items.filter((m) => m.readAt).length} de{" "}
-                {items.length}
-              </span>
-            </summary>
-            <p>{items[0].body}</p>
-            {items.map((m) => (
-              <div className="line-item" key={m.id}>
-                <span>
-                  {data.customers.find((c) => c.id === m.customerId)?.name}
-                </span>
-                <small>
-                  {m.readAt ? "Leído el " + date(m.readAt) : "Sin leer"}
-                </small>
-              </div>
-            ))}
-          </details>
-        ))}
-        {!grouped.size && <Empty>No hay mensajes enviados.</Empty>}
-      </section>
-      <section className="card">
-        <h2>Cola de email</h2>
-        {data.actor.role === "admin" && (
+      {problems > 0 && (
+        <p className="note warn">
+          {problems} emails sin enviar o con problemas ·{" "}
           <button
-            onClick={async () => {
-              const count = Number(
-                prompt(
-                  "Tamaño de la tanda (piloto recomendado: 10; máximo 50 por día)",
-                  "10",
-                ),
-              );
-              if (
-                !count ||
-                !confirm(
-                  `Vas a enviar hasta ${count} invitaciones. ¿Confirmar?`,
-                )
-              )
-                return;
-              try {
-                const r = await api("invite/batch", { count });
-                alert(`${r.count} invitaciones en cola.`);
-              } catch (e) {
-                alert((e as Error).message);
-              }
+            onClick={() => {
+              setProblemsOnly(true);
+              setPage(1);
             }}
           >
-            Invitar pendientes en tandas
+            Ver lista
           </button>
-        )}
-        <p className="muted">
-          Estado de las copias por email. Los mensajes quedan disponibles en el
-          portal aunque el envío falle.
         </p>
-        {[...data.outbox]
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .slice(0, 15)
-          .map((o) => (
-            <div className="line-item" key={o.id}>
-              <span>
-                {o.subject}
-                <small>{o.to}</small>
-              </span>
-              <EmailStatus value={o.status} />
-              {data.demo && (
-                <select
-                  aria-label="Simular estado de email"
-                  value={o.status}
-                  onChange={async (e) => {
-                    await api("test/email-event", {
-                      id: o.id,
-                      status: e.target.value,
-                    });
-                    alert(
-                      "Estado de prueba actualizado. Se verá al refrescar.",
-                    );
-                  }}
-                >
-                  <option value="pending">Pendiente</option>
-                  <option value="sent">Simular enviado</option>
-                  <option value="delivered">Simular entregado</option>
-                  <option value="bounced">Simular rebote</option>
-                  <option value="failed">Simular fallo</option>
-                </select>
-              )}
-              {["failed", "bounced", "pending"].includes(o.status) && (
-                <button onClick={() => void cmd("outbox.retry", { id: o.id })}>
-                  Reintentar
-                </button>
-              )}
-            </div>
-          ))}
+      )}
+      <section className="card">
+        <h2>Historial de mensajes</h2>
+        <div className="two-col">
+          <Field label="Buscar por clienta, email o título">
+            <input
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(1);
+              }}
+            />
+          </Field>
+          <Field label="Estado">
+            <select
+              value={problemsOnly ? "problems" : "all"}
+              onChange={(e) => {
+                setProblemsOnly(e.target.value === "problems");
+                setPage(1);
+              }}
+            >
+              <option value="all">Todos</option>
+              <option value="problems">Con problemas</option>
+            </select>
+          </Field>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Fecha y hora</th>
+                <th>Clienta</th>
+                <th>Mensaje</th>
+                <th>Estado del envío</th>
+                <th>Lectura</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered
+                .slice((currentPage - 1) * 50, currentPage * 50)
+                .map((item) => (
+                  <tr key={item.id} onClick={() => setSelected(item)}>
+                    <td>
+                      {new Date(item.createdAt).toLocaleString("es-AR", {
+                        timeZone: "America/Argentina/Mendoza",
+                      })}
+                    </td>
+                    <td>
+                      {item.customerName}
+                      <small>{item.email}</small>
+                    </td>
+                    <td>
+                      <button
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelected(item);
+                        }}
+                      >
+                        {item.title}
+                      </button>
+                      {(item.message?.source === "automatic" ||
+                        item.outbox?.templateKey) && <small>Automático{item.message?.automationName || item.outbox?.automationName ? ` · ${item.message?.automationName || item.outbox?.automationName}` : ""}</small>}
+                    </td>
+                    <td>
+                      {item.outbox ? (
+                        <EmailStatus value={item.outbox.status} />
+                      ) : data.actor.role === "admin" ? (
+                        "Solo portal"
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      {item.message
+                        ? item.message.readAt
+                          ? "Leído"
+                          : "Sin leer"
+                        : "—"}
+                    </td>
+                    <td>
+                      {item.outbox && problem(item) && (
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void cmd("outbox.retry", { id: item.outbox!.id });
+                          }}
+                        >
+                          Reintentar
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+        {!filtered.length && <Empty>No hay mensajes para mostrar.</Empty>}
+        {pages > 1 && (
+          <div className="row">
+            <button
+              disabled={currentPage === 1}
+              onClick={() => setPage(currentPage - 1)}
+            >
+              Anterior
+            </button>
+            <span>
+              Página {currentPage} de {pages}
+            </span>
+            <button
+              disabled={currentPage === pages}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              Siguiente
+            </button>
+          </div>
+        )}
       </section>
       {open && (
         <Modal title="Nuevo mensaje" close={() => setOpen(false)}>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const f = Object.fromEntries(new FormData(e.currentTarget));
-              if (await cmd("message.send", { ...f, email: f.email === "on" }))
-                setOpen(false);
-            }}
-          >
-            <Field label="Destinatarias">
-              <select name="customerId">
-                <option value="">Todas las socias activas</option>
-                {data.customers
-                  .filter((c) => c.status === "active")
-                  .map((c) => (
-                    <option value={c.id} key={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            <Field label="Título">
-              <input name="title" required />
-            </Field>
-            <Field label="Mensaje">
-              <textarea name="body" required />
-            </Field>
-            <label className="check">
-              <input type="checkbox" name="email" />
-              Enviar también por email a quienes dieron consentimiento.
-            </label>
-            <button className="primary">Enviar mensaje</button>
-          </form>
+          <MessageComposer
+            cmd={cmd}
+            onSent={() => setOpen(false)}
+            customers={data.customers}
+          />
+        </Modal>
+      )}
+      {selected && (
+        <Modal title={selected.title} close={() => setSelected(null)}>
+          <p>
+            {selected.customerName}
+            {selected.email && ` · ${selected.email}`}
+          </p>
+          {selected.message ? (
+            <p>{selected.message.body}</p>
+          ) : (
+            <p>
+              El contenido de este email no está disponible en el historial.
+            </p>
+          )}
+          {selected.outbox && <EmailStatus value={selected.outbox.status} />}
+          {selected.message && (
+            <p>{selected.message.readAt ? "Leído" : "Sin leer"}</p>
+          )}
         </Modal>
       )}
     </>
+  );
+}
+function ImportCustomerPicker({
+  customers,
+  name,
+  selected,
+  onSelect,
+}: {
+  customers: View["customers"];
+  name: string;
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(name.replace(/bloqueada/gi, "").trim());
+  const normalize = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const terms = normalize(query).split(/[^a-z0-9@.]+/).filter(Boolean);
+  const matches = open && terms.length
+    ? customers.filter((customer) => {
+        const words = normalize(`${customer.name} ${customer.ninox || ""} ${customer.email}`).split(/[^a-z0-9@.]+/);
+        return terms.every((term) => words.some((word) =>
+          word.includes(term) || (term.length >= 4 && word.length >= 4 && word.slice(0, 3) === term.slice(0, 3)),
+        ));
+      }).slice(0, 25)
+    : [];
+  const customer = customers.find((item) => item.id === selected);
+  return (
+    <div>
+      {customer && <p>Asignada: {customer.name}</p>}
+      <button type="button" onClick={() => setOpen(!open)}>{open ? "Cerrar búsqueda" : customer ? "Cambiar clienta" : "Buscar clienta"}</button>
+      {open && <>
+        <input aria-label={`Buscar clienta para ${name}`} value={query} onChange={(event) => setQuery(event.target.value)} />
+        {matches.map((item) => <button type="button" key={item.id} onClick={() => { onSelect(item.id); setOpen(false); }}>{item.name} · {item.email}</button>)}
+        {!matches.length && <small>No hay coincidencias; probá con otra parte del nombre o email.</small>}
+        {matches.length === 25 && <small>Mostrando las primeras 25 coincidencias; refiná la búsqueda.</small>}
+      </>}
+    </div>
   );
 }
 function Import({
@@ -2991,18 +3995,111 @@ function Import({
   data: View;
   refresh: () => Promise<void>;
 }) {
+  type BalancePlan = {
+    count: number;
+    changes: {
+      customerId: string;
+      name: string;
+      from: string;
+      to: string;
+      absentFromSelection?: boolean;
+    }[];
+    accountCount: number;
+    percentage: number;
+    requiresExtraConfirmation: boolean;
+    older: boolean;
+    previousFileDate?: string;
+    duplicate: boolean;
+    fingerprint: string;
+  };
+  type ImportHistory = {
+    id: string;
+    at: string;
+    kind: string;
+    count: number;
+    fileDate?: string;
+    actor: string;
+    undone: boolean;
+    canUndo: boolean;
+  };
   const [kind, setKind] = useState("master"),
     [base64, setBase64] = useState(""),
     [rows, setRows] = useState<any[]>([]),
     [selection, setSelection] = useState<Record<number, string>>({}),
+    [enableAccounts, setEnableAccounts] = useState<Record<number, boolean>>({}),
+    [blockAccounts, setBlockAccounts] = useState<Record<number, boolean>>({}),
+    [ignoredRows, setIgnoredRows] = useState<number[]>([]),
     [fileDate, setFileDate] = useState(data.now.slice(0, 10)),
     [zero, setZero] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
+    [plan, setPlan] = useState<BalancePlan | null>(null),
+    [confirmMassChange, setConfirmMassChange] = useState(false),
+    [confirmOlder, setConfirmOlder] = useState(false),
+    [confirmDuplicate, setConfirmDuplicate] = useState(false),
+    [history, setHistory] = useState<ImportHistory[]>([]),
+    [importedMaster, setImportedMaster] = useState(false),
     [name, setName] = useState("");
+  async function loadHistory() {
+    const result = await api<{ imports: ImportHistory[] }>("import/history");
+    setHistory(result.imports);
+  }
+  useEffect(() => {
+    void loadHistory().catch((error: Error) => setError(error.message));
+  }, []);
+  const importInput = () => ({
+    base64,
+    kind,
+    fileDate,
+    zeroMissing: zero,
+    ignoredRows,
+    selection: Object.entries(selection).map(([row, customerId]) => ({
+      row: Number(row),
+      customerId: customerId === "yes" ? undefined : customerId,
+      enableAccount: enableAccounts[Number(row)] === true,
+      blockAccount: blockAccounts[Number(row)] === true,
+    })),
+  });
+  async function confirmImport(balancePlan?: BalancePlan) {
+    setBusy(true);
+    try {
+      const r = await api("import/confirm", {
+        ...importInput(),
+        fingerprint: balancePlan?.fingerprint,
+        confirmMassChange,
+        confirmOlder,
+        confirmDuplicate,
+      });
+      setPlan(null);
+      setRows([]);
+      setSelection({});
+      setEnableAccounts({});
+      setBlockAccounts({});
+      setIgnoredRows([]);
+      setImportedMaster(kind === "master");
+      const changes = (r.changes as { name: string; to: string }[])
+        .map((change) => `${change.name}: ${change.to}`)
+        .join("; ");
+      setError(
+        `${r.count} filas importadas correctamente.${changes ? ` Cambios de estado: ${changes}.` : ""}`,
+      );
+      await refresh();
+      await loadHistory();
+    } catch (e) {
+      setPlan(null);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function preview(file: File) {
     setBusy(true);
+    setBase64("");
     setRows([]);
+    setSelection({});
+    setEnableAccounts({});
+    setBlockAccounts({});
+    setIgnoredRows([]);
     setError("");
     setName(file.name);
     try {
@@ -3013,8 +4110,8 @@ function Import({
         r.onerror = reject;
         r.readAsDataURL(file);
       });
-      setBase64(b64);
       const r = await api("import/preview", { base64: b64, kind });
+      setBase64(b64);
       setRows(r.rows);
       setSelection(
         Object.fromEntries(
@@ -3031,67 +4128,77 @@ function Import({
   }
   return (
     <>
-      <PageTitle
-        kicker="DATOS EN ORDEN"
-        title="Importar Excel"
-        subtitle="Primero revisás. Después confirmás. Nada se aplica automáticamente."
-      />
       <section className="card">
-        <details>
-          <summary>Ver cómo preparar el Excel</summary>
-          <p>
-            Una sola hoja, títulos en la primera fila, sin celdas combinadas.
-            Máximo 10.000 filas y 8 MB. Formatos .xlsx o .csv.
-          </p>
-          <p>
-            {kind === "master"
-              ? "Obligatorias: Apellido, Nombre, Email. Opcionales: Código de área, Celular, Cumpleaños (DD/MM), DNI, Cuenta corriente (Sí o No; vacío equivale a No). Ejemplo: Pérez, Ana, ana@example.invalid, 261, 5551234, 27/10, , No."
-              : "Columnas: Cliente, Saldo, 15 dias, 30 dias, 60 dias, 90 dias, +90 dias. Solo actualiza clientas con cuenta corriente ya habilitada. El cruce es por nombre y apellido, sin tildes ni mayúsculas."}
-          </p>
-        </details>
-        <button
-          onClick={() => {
-            const header =
-              kind === "master"
-                ? "Apellido,Nombre,Email,Código de área,Celular,Cumpleaños,DNI,Cuenta corriente"
-                : "Cliente,Saldo,15 dias,30 dias,60 dias,90 dias,+90 dias";
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(
-              new Blob(["\ufeff" + header + "\n"], {
-                type: "text/csv;charset=utf-8",
-              }),
-            );
-            a.download = "plantilla-" + kind + ".csv";
-            a.click();
-            URL.revokeObjectURL(a.href);
-          }}
-        >
-          Descargar plantilla
-        </button>
-        <button
-          onClick={async () => {
-            if (
-              !confirm(
-                "¿Deshacer la última importación? Solo se permite si ninguna cuenta se activó ni tiene compras.",
+        <h2>¿Qué querés importar?</h2>
+        <div className="row">
+          {[["master", "Clientas"], ["balances", "Cuenta corriente"]].map(([value, label]) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={kind === value}
+              onClick={() => {
+                if (kind === value) return;
+                setKind(value);
+                setImportedMaster(false);
+                setRows([]);
+                setBase64("");
+                setName("");
+                setError("");
+                setSelection({});
+                setEnableAccounts({});
+                setBlockAccounts({});
+                setIgnoredRows([]);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {kind === "master" && (
+          <a className="button" href="/api/import/client-template">
+            Descargar plantilla de clientas
+          </a>
+        )}
+        <p>Archivo .xlsx o .csv, hasta 10.000 filas y 8 MB.</p>
+        {history.some((entry) => entry.canUndo) && (
+          <button
+            onClick={async () => {
+              if (
+                !confirm(
+                  "¿Deshacer la última importación? Se rechazará si los datos cambiaron después o hay movimientos asociados.",
+                )
               )
-            )
-              return;
-            try {
-              const r = await api("import/undo", {});
-              setError(`Importación deshecha: ${r.count} clientas.`);
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
-        >
-          Deshacer última importación
-        </button>
-        <p>
+                return;
+              try {
+                const r = await api("import/undo", {});
+                setError(`Importación deshecha: ${r.count} clientas.`);
+                await refresh();
+                await loadHistory();
+              } catch (e) {
+                setError((e as Error).message);
+              }
+            }}
+          >
+            Deshacer última importación
+          </button>
+        )}
+        {history.length > 0 && (
+          <details>
+            <summary>Historial de importaciones</summary>
+            {history.map((entry) => (
+              <p key={entry.id}>
+                {date(entry.at)} · {entry.actor} ·{" "}
+                {entry.kind === "balances" ? "Cuenta corriente" : "Clientas"} ·{" "}
+                {entry.count} filas{entry.undone ? " · Deshecha" : ""}
+              </p>
+            ))}
+          </details>
+        )}
+        {base64 && <p>
           {rows.length} filas: {rows.filter((r) => r.status === "ready").length}{" "}
-          listas, {rows.filter((r) => r.status !== "ready").length} para
-          revisar.
-        </p>
-        <button
+          listas, {rows.filter((r) => r.status !== "ready").length} para revisar.
+        </p>}
+        {rows.some((row) => row.error) && <button
           onClick={() => {
             const a = document.createElement("a");
             a.href = URL.createObjectURL(
@@ -3111,26 +4218,13 @@ function Import({
           }}
         >
           Descargar errores
-        </button>
+        </button>}
       </section>
+      {importedMaster && <section className="card">
+        <InvitationBatches refresh={refresh} />
+      </section>}
       <section className="card">
-        <div className="two-col">
-          <Field label="Tipo de planilla">
-            <select
-              value={kind}
-              onChange={(e) => {
-                setKind(e.target.value);
-                setRows([]);
-                setBase64("");
-                setSelection({});
-              }}
-            >
-              <option value="master">Maestro de clientas</option>
-              <option value="balances">
-                Saldos de cuenta corriente (Ninox)
-              </option>
-            </select>
-          </Field>
+        {kind === "balances" && (
           <Field label="Fecha de generación del archivo">
             <input
               type="date"
@@ -3139,7 +4233,7 @@ function Import({
               onChange={(e) => setFileDate(e.target.value)}
             />
           </Field>
-        </div>
+        )}
         <label className="upload-zone">
           <Upload size={30} />
           <strong>
@@ -3196,15 +4290,23 @@ function Import({
                           (kind === "master" && r.status !== "ready") ||
                           r.error?.includes("tramos")
                         }
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          if (e.target.checked)
+                            setIgnoredRows((ids) =>
+                              ids.filter((id) => id !== r.row),
+                            );
+                          else {
+                            setEnableAccounts((items) => ({ ...items, [r.row]: false }));
+                            setBlockAccounts((items) => ({ ...items, [r.row]: false }));
+                          }
                           setSelection((s) => {
                             const next = { ...s };
                             if (e.target.checked)
                               next[r.row] = r.customerId || "yes";
                             else delete next[r.row];
                             return next;
-                          })
-                        }
+                          });
+                        }}
                       />
                     </td>
                     <td>
@@ -3216,23 +4318,56 @@ function Import({
                     <td>{r.error || "Lista para importar"}</td>
                     {kind === "balances" && (
                       <td>
-                        <select
-                          aria-label={"Clienta para fila " + r.row}
-                          value={selection[r.row] || r.customerId || ""}
-                          onChange={(e) =>
-                            setSelection((s) => ({
-                              ...s,
-                              [r.row]: e.target.value,
-                            }))
-                          }
-                        >
-                          <option value="">Elegir clienta</option>
-                          {data.customers.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
+                        <ImportCustomerPicker
+                          customers={data.customers}
+                          name={r.name}
+                          selected={selection[r.row] || r.customerId || ""}
+                          onSelect={(value) => {
+                            if (value)
+                              setIgnoredRows((ids) =>
+                                ids.filter((id) => id !== r.row),
+                              );
+                            setEnableAccounts((items) => ({ ...items, [r.row]: false }));
+                            setBlockAccounts((items) => ({ ...items, [r.row]: false }));
+                            setSelection((s) => {
+                              const next = { ...s };
+                              if (value) next[r.row] = value;
+                              else delete next[r.row];
+                              return next;
+                            });
+                          }}
+                        />
+                        {r.row in selection && (() => {
+                          const customer = data.customers.find((item) => item.id === selection[r.row]);
+                          return customer && <>
+                            {!customer.hasAccount && <label className="check"><input type="checkbox" checked={!!enableAccounts[r.row]} onChange={(event) => setEnableAccounts((items) => ({ ...items, [r.row]: event.target.checked }))} />Habilitar cuenta corriente para esta importación</label>}
+                            {r.blocked && customer.accountStatus !== "Bloqueada" && <label className="check"><input type="checkbox" checked={!!blockAccounts[r.row]} onChange={(event) => setBlockAccounts((items) => ({ ...items, [r.row]: event.target.checked }))} />Bloquear cuenta corriente</label>}
+                          </>;
+                        })()}
+                        {!r.customerId && (
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              checked={ignoredRows.includes(r.row)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setEnableAccounts((items) => ({ ...items, [r.row]: false }));
+                                  setBlockAccounts((items) => ({ ...items, [r.row]: false }));
+                                  setSelection((s) => {
+                                    const next = { ...s };
+                                    delete next[r.row];
+                                    return next;
+                                  });
+                                  setIgnoredRows((ids) => [...ids, r.row]);
+                                } else
+                                  setIgnoredRows((ids) =>
+                                    ids.filter((id) => id !== r.row),
+                                  );
+                              }}
+                            />
+                            No está en el Club
+                          </label>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -3242,33 +4377,25 @@ function Import({
           </div>
           {kind === "balances" && (
             <CheckBox checked={zero} onChange={setZero}>
-              Dejar en cero las cuentas que no estén entre las filas
-              seleccionadas (revisá todas las coincidencias antes de activar
-              esta opción).
+              Dejar en cero las cuentas que no figuran en el archivo (resolvé
+              antes todas las filas sin coincidencia).
             </CheckBox>
           )}
           <button
             className="primary"
             disabled={busy || !Object.keys(selection).length}
             onClick={async () => {
+              if (kind !== "balances") {
+                await confirmImport();
+                return;
+              }
               setBusy(true);
               try {
-                const r = await api("import/confirm", {
-                  base64,
-                  kind,
-                  fileDate,
-                  zeroMissing: zero,
-                  selection: Object.entries(selection).map(
-                    ([row, customerId]) => ({
-                      row: Number(row),
-                      customerId: customerId === "yes" ? undefined : customerId,
-                    }),
-                  ),
-                });
-                setRows([]);
-                setSelection({});
-                setError(`${r.count} filas importadas correctamente.`);
-                await refresh();
+                setError("");
+                setConfirmMassChange(false);
+                setConfirmOlder(false);
+                setConfirmDuplicate(false);
+                setPlan(await api<BalancePlan>("import/plan", importInput()));
               } catch (e) {
                 setError((e as Error).message);
               } finally {
@@ -3276,9 +4403,84 @@ function Import({
               }
             }}
           >
-            Confirmar importación de {Object.keys(selection).length} filas
+            {kind === "balances"
+              ? "Revisar resumen de"
+              : "Confirmar importación de"}{" "}
+            {Object.keys(selection).length} filas
           </button>
         </section>
+      )}
+      {plan && (
+        <Modal
+          title="Revisar importación de saldos"
+          close={() => !busy && setPlan(null)}
+        >
+          <p>
+            Se actualizarán {plan.count} filas. {plan.changes.length} de{" "}
+            {plan.accountCount} cuentas cambiarán de estado.
+          </p>
+          {zero && (
+            <p className="note warn">
+              Las cuentas que no figuren en el archivo se pondrán en cero.
+            </p>
+          )}
+          {plan.changes.length > 0 ? (
+            <ul>
+              {plan.changes.map((change) => (
+                <li key={change.customerId}>
+                  {change.name}: {change.from} → {change.to}
+                  {change.absentFromSelection && " (no figura en el archivo)"}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>No hay cambios de estado.</p>
+          )}
+          {rows.filter((row) => !(row.row in selection)).length > 0 && (
+            <p>
+              Filas no incluidas:{" "}
+              {rows
+                .filter((row) => !(row.row in selection))
+                .map((row) => row.name)
+                .join(", ")}
+              .
+            </p>
+          )}
+          {plan.requiresExtraConfirmation && (
+            <CheckBox
+              checked={confirmMassChange}
+              onChange={setConfirmMassChange}
+            >
+              Confirmo los cambios de estado de {plan.percentage.toFixed(1)}% de
+              las cuentas corrientes.
+            </CheckBox>
+          )}
+          {plan.older && (
+            <CheckBox checked={confirmOlder} onChange={setConfirmOlder}>
+              Este archivo es anterior al último cargado (
+              {plan.previousFileDate}). Confirmo que quiero importarlo
+              igualmente.
+            </CheckBox>
+          )}
+          {plan.duplicate && (
+            <CheckBox checked={confirmDuplicate} onChange={setConfirmDuplicate}>
+              Este archivo ya fue cargado. Confirmo que quiero importarlo otra
+              vez.
+            </CheckBox>
+          )}
+          <button
+            className="primary"
+            disabled={
+              busy ||
+              (plan.requiresExtraConfirmation && !confirmMassChange) ||
+              (plan.older && !confirmOlder) ||
+              (plan.duplicate && !confirmDuplicate)
+            }
+            onClick={() => void confirmImport(plan)}
+          >
+            Confirmar importación
+          </button>
+        </Modal>
       )}
     </>
   );
@@ -3336,19 +4538,13 @@ function Reports({ data }: { data: View }) {
   }
   return (
     <>
-      <PageTitle
-        kicker="UNA MIRADA AL CLUB"
-        title="Reporte de actividad"
-        subtitle="Ventas y beneficios del período seleccionado."
-      >
-        <div className="row no-print">
-          <button onClick={csv}>
-            <Download size={17} />
-            Exportar CSV
-          </button>
-          <button onClick={() => window.print()}>Imprimir A4</button>
-        </div>
-      </PageTitle>
+      <div className="row no-print">
+        <button onClick={csv}>
+          <Download size={17} />
+          Exportar CSV
+        </button>
+        <button onClick={() => window.print()}>Imprimir A4</button>
+      </div>
       <div className="toolbar no-print">
         <Field label="Desde">
           <input
@@ -3450,20 +4646,89 @@ function Reports({ data }: { data: View }) {
     </>
   );
 }
-function Configuration({ data, cmd }: { data: View; cmd: Command }) {
+function Configuration({
+  data,
+  cmd,
+  onDirty,
+  initialTarget,
+}: {
+  data: View;
+  cmd: Command;
+  onDirty: (dirty: boolean) => void;
+  initialTarget: string;
+}) {
   const [cfg, setCfg] = useState<Config>(() =>
       structuredClone(data.config as Config),
     ),
+    [tab, setTab] = useState(initialTarget ? "vouchers" : "points"),
+    [selectedTemplate, setSelectedTemplate] = useState(""),
+    [customEditing, setCustomEditing] = useState(false),
     [notice, setNotice] = useState("");
+  const dirty = JSON.stringify(cfg) !== JSON.stringify(data.config);
+  useEffect(() => {
+    if (initialTarget) document.getElementById(initialTarget)?.scrollIntoView({ block: "center" });
+  }, [initialTarget]);
+  useEffect(() => {
+    onDirty(dirty || customEditing);
+    const beforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirty || customEditing) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirty, customEditing, onDirty]);
+  const leaveCustomEditor = () => {
+    if (customEditing && !confirm("Hay cambios sin guardar en el mensaje automático. ¿Salir del editor?")) return false;
+    setCustomEditing(false);
+    return true;
+  };
   const update = (key: keyof Config, value: any) =>
     setCfg((c) => ({ ...c, [key]: value }));
+  const templateNames: Record<string, string> = {
+    invite: "Invitación",
+    welcome: "Bienvenida",
+    purchaseApproved: "Compra aprobada",
+    purchaseRejected: "Compra rechazada",
+    expiry: "Puntos por vencer",
+    voucherExpiry: "Voucher por vencer",
+    birthday: "Cumpleaños",
+    recovery: "Recuperar contraseña",
+    teamActivation: "Activación de usuario del equipo",
+  };
+  const accessTemplate = (key: string) =>
+    ["invite", "recovery", "teamActivation"].includes(key);
+  const templateVariables: Record<string, string[]> = {
+    invite: ["nombre", "link"],
+    recovery: ["nombre", "link"],
+    teamActivation: ["nombre", "link"],
+    welcome: ["nombre", "monto", "regalo", "minima", "dias"],
+    birthday: ["nombre", "monto", "regalo", "minima", "dias"],
+    expiry: ["nombre", "puntos", "fecha"],
+    voucherExpiry: ["nombre", "codigo", "fecha"],
+    purchaseApproved: ["nombre", "ticket", "motivo"],
+    purchaseRejected: ["nombre", "ticket", "motivo"],
+  };
+  const templateWhen = (key: string) =>
+    key === "invite"
+      ? "Cuando el equipo la solicita"
+      : key === "welcome"
+        ? "Al activar la cuenta"
+        : key === "birthday"
+          ? "El día del cumpleaños"
+          : key === "expiry"
+            ? `${cfg.warnDays} días antes de vencer los puntos`
+            : key === "voucherExpiry"
+              ? `${cfg.voucherWarnDays ?? 3} días antes de vencer el voucher`
+              : key === "recovery"
+                ? "Cuando se solicita recuperar la contraseña"
+                : key === "teamActivation"
+                  ? "Cuando el equipo envía un enlace de activación"
+                  : "Cuando el equipo resuelve un ticket";
+  const templateEvents = (key: string) => [
+    ...data.messages.filter((message) => message.templateKey === key).map((message) => message.createdAt),
+    ...data.outbox.filter((email) => email.templateKey === key && !email.messageId).map((email) => email.createdAt),
+  ].sort();
   return (
     <>
-      <PageTitle
-        kicker="LAS REGLAS DEL CLUB"
-        title="Configuración"
-        subtitle="Los cambios de vigencia y regalos afectan a las nuevas emisiones."
-      />
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -3474,374 +4739,627 @@ function Configuration({ data, cmd }: { data: View; cmd: Command }) {
             setNotice("Configuración guardada.");
         }}
       >
+        <div className="filter-chips">
+          {[
+            ["points", "Puntos y plazos"],
+            ["vouchers", "Vouchers y regalos"],
+            ["texts", "Textos del Club"],
+            ["messages", "Mensajes automáticos"],
+            ["account", "Cuenta corriente y WhatsApp"],
+          ].map(([key, title]) => (
+            <button
+              type="button"
+              className={tab === key ? "selected" : ""}
+              key={key}
+              onClick={() => { if (key === tab || leaveCustomEditor()) setTab(key); }}
+            >
+              {title}
+            </button>
+          ))}
+        </div>
         <div className="note">
           Los cambios aplican desde ahora. Los vouchers ya emitidos o
           solicitados conservan sus condiciones.
         </div>
-        <p>
-          {JSON.stringify(cfg) !== JSON.stringify(data.config)
-            ? "Hay cambios sin guardar."
-            : "Configuración guardada."}
-        </p>
-        <section className="card">
-          <h2>Puntos y plazos</h2>
-          <p>
-            Redondeo: con 1 punto por $1.000 y redondeo cercano, $149.500 dan
-            150 puntos. El saldo de cuenta corriente se considera desactualizado
-            a los 7 días desde su última importación.
-          </p>
-          <Field label="Máximo de vouchers por clienta por día">
-            <input
-              type="number"
-              min="1"
-              value={cfg.dailyVoucherLimit ?? 1}
-              onChange={(e) =>
-                update("dailyVoucherLimit", Number(e.target.value))
-              }
-            />
-          </Field>
-          <div className="three-col">
-            {(
-              [
-                ["per1000", "Puntos por $1.000"],
-                ["expiryMonths", "Vigencia de puntos (meses)"],
-                ["warnDays", "Aviso de vencimiento (días)"],
-                ["requestDays", "Plazo para usar un voucher solicitado (días)"],
-                ["annulDays", "Plazo de anulación (días)"],
-                [
-                  "staleDays",
-                  "Vigencia del saldo desde su actualización (días)",
-                ],
-                ["reinviteDays", "Espera entre invitaciones (días)"],
-              ] as const
-            ).map(([k, l]) => (
-              <Field key={k} label={l}>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={cfg[k]}
-                  onChange={(e) => update(k, Number(e.target.value))}
-                />
-              </Field>
-            ))}
-            <Field label="Redondeo">
-              <select
-                value={cfg.rounding}
-                onChange={(e) => update("rounding", e.target.value)}
-              >
-                <option value="near">Al más cercano</option>
-                <option value="down">Hacia abajo</option>
-                <option value="up">Hacia arriba</option>
-              </select>
-            </Field>
-            <Field label="Puntos de venta (separados por coma)">
+        <p>{dirty ? "Hay cambios sin guardar." : ""}</p>
+        {tab === "points" && (
+          <section className="card">
+            <h2>Puntos y plazos</h2>
+            <p>
+              Redondeo: con 1 punto por $1.000 y redondeo cercano, $149.500 dan
+              150 puntos. El saldo de cuenta corriente se considera
+              desactualizado a los 7 días desde su última importación.
+            </p>
+            <Field label="Máximo de vouchers por clienta por día">
               <input
-                value={cfg.pdv.join(",")}
+                type="number"
+                min="1"
+                value={cfg.dailyVoucherLimit ?? 1}
                 onChange={(e) =>
-                  update(
-                    "pdv",
-                    e.target.value.split(",").map((s) => s.trim()),
-                  )
+                  update("dailyVoucherLimit", Number(e.target.value))
                 }
               />
             </Field>
-          </div>
-        </section>
-        <section className="card">
-          <header>
-            <h2>Catálogo de vouchers</h2>
-            <button
-              type="button"
-              onClick={() =>
-                update("catalog", [
-                  ...cfg.catalog,
-                  { amount: 5000, points: 200, min: 50000 },
-                ])
-              }
-            >
-              <Plus size={16} />
-              Agregar
-            </button>
-          </header>
-          {cfg.catalog.map((v, i) => (
-            <div className="toolbar" key={i}>
+            <div className="three-col">
               {(
                 [
-                  ["amount", "Valor del voucher ($)"],
-                  ["points", "Costo en puntos"],
-                  ["min", "Compra mínima ($)"],
+                  ["per1000", "Puntos por $1.000"],
+                  ["expiryMonths", "Vigencia de puntos (meses)"],
+                  [
+                    "requestDays",
+                    "Plazo para usar un voucher solicitado (días)",
+                  ],
+                  ["annulDays", "Plazo de anulación (días)"],
+                  [
+                    "staleDays",
+                    "Vigencia del saldo desde su actualización (días)",
+                  ],
                 ] as const
-              ).map(([key, label]) => (
-                <Field key={key} label={label}>
+              ).map(([k, l]) => (
+                <Field key={k} label={l}>
                   <input
                     type="number"
                     min="1"
-                    value={v[key]}
-                    onChange={(e) =>
+                    step="1"
+                    required
+                    value={cfg[k]}
+                    onChange={(e) => update(k, Number(e.target.value))}
+                  />
+                </Field>
+              ))}
+              <Field label="Redondeo">
+                <select
+                  value={cfg.rounding}
+                  onChange={(e) => update("rounding", e.target.value)}
+                >
+                  <option value="near">Al más cercano</option>
+                  <option value="down">Hacia abajo</option>
+                  <option value="up">Hacia arriba</option>
+                </select>
+              </Field>
+              <Field label="Puntos de venta (separados por coma)">
+                <input
+                  value={cfg.pdv.join(",")}
+                  onChange={(e) => {
+                    const pdv = e.target.value.split(",").map((s) => s.trim());
+                    setCfg((current) => ({
+                      ...current,
+                      pdv,
+                      defaultPdv: defaultPointOfSale(pdv, current.defaultPdv),
+                    }));
+                  }}
+                />
+              </Field>
+              <Field label="Punto de venta predeterminado">
+                <select
+                  value={defaultPointOfSale(cfg.pdv, cfg.defaultPdv)}
+                  onChange={(e) => update("defaultPdv", e.target.value)}
+                >
+                  {cfg.pdv.filter(Boolean).map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          </section>
+        )}
+        {tab === "vouchers" && (
+          <>
+            <section className="card">
+              <header>
+                <h2>Catálogo de vouchers</h2>
+                <button
+                  type="button"
+                  onClick={() =>
+                    update("catalog", [
+                      ...cfg.catalog,
+                      { amount: 5000, points: 200, min: 50000 },
+                    ])
+                  }
+                >
+                  <Plus size={16} />
+                  Agregar
+                </button>
+              </header>
+              {cfg.catalog.map((v, i) => !v.removed && (
+                <div className="toolbar" key={i} id={`voucher-point-${i}`}>
+                  {(
+                    [
+                      ["amount", "Valor del voucher ($)"],
+                      ["points", "Costo en puntos"],
+                      ["min", "Compra mínima ($)"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Field key={key} label={label}>
+                      <input
+                        type="number"
+                        min="1"
+                        value={v[key]}
+                        onChange={(e) =>
+                          update(
+                            "catalog",
+                            cfg.catalog.map((x, j) =>
+                              i === j
+                                ? { ...x, [key]: Number(e.target.value) }
+                                : x,
+                            ),
+                          )
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <Field label="Vigencia (días)">
+                    <input
+                      type="number"
+                      min="1"
+                      max="9999"
+                      value={v.days ?? cfg.requestDays}
+                      onChange={(event) =>
+                        update("catalog", cfg.catalog.map((item, index) =>
+                          index === i ? { ...item, days: Number(event.target.value) } : item,
+                        ))
+                      }
+                    />
+                  </Field>
+                  <small>
+                    {(
+                      ((v.amount * cfg.per1000) / (v.points * 1000)) *
+                      100
+                    ).toFixed(2)}
+                    % de devolución ·{" "}
+                    {v.enabled === false ? "Desactivado" : "Activo"}
+                  </small>
+                  <button
+                    type="button"
+                    onClick={() =>
                       update(
                         "catalog",
                         cfg.catalog.map((x, j) =>
-                          i === j ? { ...x, [key]: Number(e.target.value) } : x,
+                          j === i ? { ...x, enabled: x.enabled === false } : x,
                         ),
                       )
                     }
-                  />
-                </Field>
-              ))}
-              <small>
-                {(((v.amount * cfg.per1000) / (v.points * 1000)) * 100).toFixed(
-                  2,
-                )}
-                % de devolución ·{" "}
-                {v.enabled === false ? "Desactivado" : "Activo"}
-              </small>
-              <button
-                type="button"
-                aria-label="Activar o desactivar voucher del catálogo"
-                onClick={() =>
-                  update(
-                    "catalog",
-                    cfg.catalog.map((x, j) =>
-                      j === i ? { ...x, enabled: x.enabled === false } : x,
-                    ),
-                  )
-                }
-              >
-                <X size={16} />
-              </button>
-            </div>
-          ))}
-        </section>
-        <div className="two-col">
-          {(["welcome", "birthday"] as const).map((k) => (
-            <section className="card" key={k}>
-              <h2>
-                {k === "welcome"
-                  ? "Regalo de bienvenida"
-                  : "Regalo de cumpleaños"}
-              </h2>
-              {(
-                [
-                  ["amount", "Monto ($)"],
-                  ["min", "Compra mínima ($)"],
-                  ["days", "Vigencia (días)"],
-                ] as const
-              ).map(([key, label]) => (
-                <Field label={label} key={key}>
-                  <input
-                    type="number"
-                    min="1"
-                    value={cfg[k][key]}
-                    onChange={(e) =>
-                      update(k, { ...cfg[k], [key]: Number(e.target.value) })
-                    }
-                  />
-                </Field>
-              ))}
-            </section>
-          ))}
-        </div>
-        <section className="card">
-          <h2>Textos del Club</h2>
-          <p>
-            Entorno de prueba: no son textos legales aprobados. {"{min}"}:
-            compra mínima; {"{dias}"}: vigencia; {"{bmin}"}: mínimo del regalo
-            de cumpleaños.
-          </p>
-          <Field label="Política de privacidad">
-            <textarea
-              rows={8}
-              value={cfg.privacy || ""}
-              onChange={(e) => update("privacy", e.target.value)}
-            />
-          </Field>
-          <Field label="Condiciones del canje ({min}, {dias}, {bmin})">
-            <textarea
-              value={cfg.conditions}
-              onChange={(e) => update("conditions", e.target.value)}
-              rows={5}
-            />
-          </Field>
-          <Field label="Bases y condiciones">
-            <textarea
-              value={cfg.terms}
-              onChange={(e) => update("terms", e.target.value)}
-              rows={6}
-            />
-          </Field>
-        </section>
-        <section className="card">
-          <h2>Mensajes automáticos</h2>
-          <Field label="Avisar antes de vencer un voucher (días)">
-            <input
-              type="number"
-              min="1"
-              value={cfg.voucherWarnDays ?? 3}
-              onChange={(e) =>
-                update("voucherWarnDays", Number(e.target.value))
-              }
-            />
-          </Field>
-          <Field label="Hora de cumpleaños (Argentina)">
-            <input
-              type="number"
-              min="0"
-              max="23"
-              value={cfg.birthdayHour ?? 9}
-              onChange={(e) => update("birthdayHour", Number(e.target.value))}
-            />
-          </Field>
-          <CheckBox
-            checked={!!cfg.secondExpiryReminder}
-            onChange={(v) => update("secondExpiryReminder", v)}
-          >
-            Segundo recordatorio de puntos a los 7 días
-          </CheckBox>
-          {Object.entries(cfg.templates).map(([k, t]) => (
-            <details key={k}>
-              <summary>{labels[k] || k}</summary>
-              <p>
-                Cuándo se envía:{" "}
-                {k === "invite"
-                  ? "Solo cuando el equipo lo solicita"
-                  : k === "welcome"
-                    ? "Al activar la cuenta"
-                    : k === "birthday"
-                      ? "El día del cumpleaños, una vez por año"
-                      : k === "expiry"
-                        ? `Cuando faltan ${cfg.warnDays} días para vencer los puntos`
-                        : k === "voucherExpiry"
-                          ? `Cuando faltan ${cfg.voucherWarnDays ?? 3} días para vencer el voucher`
-                          : k === "recovery"
-                            ? "Cuando la persona solicita recuperar su contraseña"
-                            : "Cuando el equipo resuelve un ticket"}
-                .
-              </p>
-              <Field label="Canal">
-                <select
-                  value={t.channel || "both"}
-                  onChange={(e) =>
-                    update("templates", {
-                      ...cfg.templates,
-                      [k]: { ...t, channel: e.target.value },
-                    })
-                  }
-                >
-                  <option value="both">Portal y email</option>
-                  <option value="portal">Portal</option>
-                  <option value="email">Email (con copia en portal)</option>
-                </select>
-              </Field>
-              <div className="row">
-                {[
-                  "{nombre}",
-                  "{monto}",
-                  "{minima}",
-                  "{dias}",
-                  "{fecha}",
-                  "{puntos}",
-                ].map((v) => (
+                  >
+                    {v.enabled === false ? "Activar" : "Desactivar"}
+                  </button>
                   <button
                     type="button"
-                    key={v}
-                    onClick={() =>
+                    onClick={() => {
+                      if (confirm("¿Quitar este voucher del catálogo? Los vouchers ya emitidos conservarán sus condiciones.")) {
+                        update("catalog", cfg.catalog.map((item, index) =>
+                          index === i ? { ...item, enabled: false, removed: true } : item,
+                        ));
+                      }
+                    }}
+                  >
+                    Quitar
+                  </button>
+                </div>
+              ))}
+            </section>
+            <div className="two-col">
+              {(["welcome", "birthday"] as const).map((k) => (
+                <section className="card" key={k} id={`voucher-${k}`}>
+                  <h2>
+                    {k === "welcome"
+                      ? "Regalo de bienvenida"
+                      : "Regalo de cumpleaños"}
+                  </h2>
+                  {(
+                    [
+                      ["amount", "Monto ($)"],
+                      ["min", "Compra mínima ($)"],
+                      ["days", "Vigencia (días)"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Field label={label} key={key}>
+                      <input
+                        type="number"
+                        min="1"
+                        value={cfg[k][key]}
+                        onChange={(e) =>
+                          update(k, {
+                            ...cfg[k],
+                            [key]: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={cfg[k].enabled !== false}
+                      onChange={(event) => update(k, { ...cfg[k], enabled: event.target.checked })}
+                    />
+                    Regalo activo
+                  </label>
+                </section>
+              ))}
+            </div>
+            <section className="card">
+              <h2>Códigos de barras de Ninox</h2>
+              <p>
+                Subí la imagen correspondiente a cada monto. Solo el equipo
+                puede verla.
+              </p>
+              {[
+                ...new Set([
+                  ...cfg.catalog.filter((v) => !v.removed).map((v) => v.amount),
+                  cfg.welcome.amount,
+                  cfg.birthday.amount,
+                ]),
+              ]
+                .filter((amount) => amount > 0)
+                .map((amount) => (
+                  <div className="line-item" key={amount}>
+                    <span>
+                      {cash(amount)}
+                      {cfg.barcodeImages?.[String(amount)] && (
+                        <small>Imagen cargada</small>
+                      )}
+                    </span>
+                    <label>
+                      <span>Subir imagen para {cash(amount)}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          if (
+                            !["image/png", "image/jpeg", "image/webp"].includes(
+                              file.type,
+                            ) ||
+                            file.size > 500000
+                          ) {
+                            setNotice(
+                              "Elegí una imagen JPG, PNG o WebP de hasta 500 KB.",
+                            );
+                            return;
+                          }
+                          try {
+                            const image = await new Promise<string>(
+                              (resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () =>
+                                  resolve(String(reader.result));
+                                reader.onerror = () =>
+                                  reject(
+                                    new Error("No se pudo leer la imagen."),
+                                  );
+                                reader.readAsDataURL(file);
+                              },
+                            );
+                            setCfg((current) => ({
+                              ...current,
+                              barcodeImages: {
+                                ...current.barcodeImages,
+                                [String(amount)]: image,
+                              },
+                            }));
+                          } catch (error) {
+                            setNotice((error as Error).message);
+                          }
+                        }}
+                      />
+                    </label>
+                    {cfg.barcodeImages?.[String(amount)] && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCfg((current) => {
+                            const images = { ...current.barcodeImages };
+                            delete images[String(amount)];
+                            return { ...current, barcodeImages: images };
+                          })
+                        }
+                      >
+                        Quitar imagen
+                      </button>
+                    )}
+                  </div>
+                ))}
+            </section>
+          </>
+        )}
+        {tab === "account" && (
+          <section className="card">
+            <h2>Cuenta corriente y WhatsApp</h2>
+            <Field label="Monto mínimo en +90 días para pasar a Vencida ($)">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                required
+                value={cfg.accountOverdueMinimum ?? 0}
+                onChange={(e) =>
+                  update("accountOverdueMinimum", Number(e.target.value))
+                }
+              />
+            </Field>
+            <Field label="Pedir confirmación extra si cambia más de este porcentaje de cuentas (%)">
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                required
+                value={cfg.accountChangeConfirmPercent ?? 100 / 3}
+                onChange={(e) =>
+                  update("accountChangeConfirmPercent", Number(e.target.value))
+                }
+              />
+            </Field>
+            <Field label="WhatsApp del local (código de país y número)">
+              <input
+                value={cfg.shopWhatsapp ?? data.shopWhatsapp}
+                onChange={(e) =>
+                  update("shopWhatsapp", e.target.value.replace(/\D/g, ""))
+                }
+                placeholder="5492615550000"
+              />
+            </Field>
+            {(
+              [
+                ["whatsappActive", "Mensaje con cuenta activa"],
+                ["whatsappOverdue", "Mensaje con cuenta vencida"],
+                ["whatsappBlocked", "Mensaje con cuenta bloqueada"],
+              ] as const
+            ).map(([key, label]) => (
+              <Field label={label} key={key}>
+                <textarea
+                  value={cfg[key] ?? ""}
+                  onChange={(e) => update(key, e.target.value)}
+                  placeholder="Usá [nombre] para incluir el nombre de la clienta."
+                />
+              </Field>
+            ))}
+            <small>
+              Si no se carga un mensaje, se usa el texto predeterminado.
+            </small>
+          </section>
+        )}
+        {tab === "texts" && (
+          <section className="card">
+            <h2>Textos del Club</h2>
+            <p>
+              Entorno de prueba: no son textos legales aprobados. {"{min}"}:
+              compra mínima; {"{dias}"}: vigencia; {"{bmin}"}: mínimo del regalo
+              de cumpleaños.
+            </p>
+            <Field label="Política de privacidad">
+              <textarea
+                rows={8}
+                value={cfg.privacy || ""}
+                onChange={(e) => update("privacy", e.target.value)}
+              />
+            </Field>
+            <Field label="Condiciones del canje ({min}, {dias}, {bmin})">
+              <textarea
+                value={cfg.conditions}
+                onChange={(e) => update("conditions", e.target.value)}
+                rows={5}
+              />
+            </Field>
+            <Field label="Bases y condiciones">
+              <textarea
+                value={cfg.terms}
+                onChange={(e) => update("terms", e.target.value)}
+                rows={6}
+              />
+            </Field>
+          </section>
+        )}
+        {tab === "messages" && (
+          <section className="card">
+            {!selectedTemplate ? (
+              <>
+                <h2>Mensajes automáticos</h2>
+                <div className="table-wrap">
+                  <table>
+                    <thead><tr><th>Nombre</th><th>Cuándo se envía</th><th>Por dónde</th><th>Estado</th><th>Último registro</th></tr></thead>
+                    <tbody>
+                      {Object.entries(cfg.templates).map(([key, item]) => (
+                        <tr key={key} onClick={() => { if (leaveCustomEditor()) setSelectedTemplate(key); }}>
+                          <td><button type="button">{templateNames[key] || key}</button></td>
+                          <td>{templateWhen(key)}</td>
+                          <td>{accessTemplate(key) ? "Email" : item.channel === "portal" ? "Portal" : item.channel === "email" ? "Email" : "Portal y email"}</td>
+                          <td>{item.enabled ? "Activo" : "Apagado"}</td>
+                          <td>{date(templateEvents(key).at(-1))}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <button type="button" onClick={() => setSelectedTemplate("")}>← Todos los mensajes automáticos</button>
+            )}
+            {Object.entries(cfg.templates).filter(([key]) => key === selectedTemplate).map(([k, t]) => (
+              <div key={k}>
+                <h2>{templateNames[k] || k}</h2>
+                <p>
+                  Cuándo se envía: {templateWhen(k)}.
+                </p>
+                {k === "invite" && (
+                  <>
+                    <Field label="Espera entre invitaciones (días)">
+                      <input type="number" min="1" value={cfg.reinviteDays} onChange={(e) => update("reinviteDays", Number(e.target.value))} />
+                    </Field>
+                    <Field label="Invitaciones por día">
+                      <input type="number" min="1" max="50" value={cfg.dailyInviteLimit ?? 50} onChange={(e) => update("dailyInviteLimit", Number(e.target.value))} />
+                    </Field>
+                  </>
+                )}
+                {k === "expiry" && (
+                  <>
+                    <Field label="Avisar antes de vencer los puntos (días)">
+                      <input type="number" min="1" value={cfg.warnDays} onChange={(e) => update("warnDays", Number(e.target.value))} />
+                    </Field>
+                    <CheckBox checked={!!cfg.secondExpiryReminder} onChange={(value) => update("secondExpiryReminder", value)}>Segundo recordatorio a los 7 días</CheckBox>
+                  </>
+                )}
+                {k === "voucherExpiry" && (
+                  <Field label="Avisar antes de vencer el voucher (días)">
+                    <input type="number" min="1" value={cfg.voucherWarnDays ?? 3} onChange={(e) => update("voucherWarnDays", Number(e.target.value))} />
+                  </Field>
+                )}
+                {k === "birthday" && (
+                  <Field label="Hora de cumpleaños (Argentina)">
+                    <input type="number" min="0" max="23" value={cfg.birthdayHour ?? 9} onChange={(e) => update("birthdayHour", Number(e.target.value))} />
+                  </Field>
+                )}
+                {accessTemplate(k) ? <p>Por dónde: Email. Los enlaces de acceso son privados.</p> : <Field label="Por dónde">
+                  <select
+                    value={t.channel || "both"}
+                    onChange={(e) =>
                       update("templates", {
                         ...cfg.templates,
-                        [k]: { ...t, body: t.body + " " + v },
+                        [k]: { ...t, channel: e.target.value },
                       })
                     }
                   >
-                    {v}
-                  </button>
-                ))}
-              </div>
-              <details>
-                <summary>Vista previa</summary>
+                    <option value="both">Portal y email</option>
+                    <option value="portal">Portal</option>
+                    <option value="email">Email</option>
+                  </select>
+                </Field>}
+                <div className="row">
+                  {Object.entries({
+                    "{nombre}": "Nombre",
+                    "{monto}": "Monto",
+                    "{regalo}": "Regalo",
+                    "{minima}": "Compra mínima",
+                    "{dias}": "Días",
+                    "{fecha}": "Fecha",
+                    "{puntos}": "Puntos",
+                    "{codigo}": "Código",
+                    "{ticket}": "Ticket",
+                    "{motivo}": "Motivo",
+                    "{link}": "Enlace",
+                  }).filter(([variable]) => (templateVariables[k] || []).includes(variable.slice(1, -1))).map(([v, label]) => (
+                    <button
+                      type="button"
+                      key={v}
+                      onClick={() =>
+                        update("templates", {
+                          ...cfg.templates,
+                          [k]: { ...t, body: t.body + " " + v },
+                        })
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <details>
+                  <summary>Vista previa</summary>
+                  <p>
+                    {t.body
+                      .replaceAll("{nombre}", "Ana")
+                      .replaceAll("{monto}", "$5.000")
+                      .replaceAll("{regalo}", "$5.000")
+                      .replaceAll("{minima}", "$50.000")
+                      .replaceAll("{dias}", "30")
+                      .replaceAll("{fecha}", "31/12/2026")
+                      .replaceAll("{puntos}", "200")
+                      .replaceAll("{codigo}", "MOR-EJEMPLO")
+                      .replaceAll("{ticket}", "0001-12345678")
+                      .replaceAll("{motivo}", "Motivo de ejemplo")
+                      .replaceAll("{link}", "[enlace de ejemplo]")}
+                  </p>
+                </details>
                 <p>
-                  {t.body
-                    .replaceAll("{nombre}", "Ana")
-                    .replaceAll("{monto}", "$5.000")
-                    .replaceAll("{minima}", "$50.000")
-                    .replaceAll("{dias}", "30")}
+                  {templateEvents(k).length} mensajes registrados · Último: {date(templateEvents(k).at(-1))}
                 </p>
-              </details>
-              <p>
-                {data.messages.filter((m) => m.tag === k).length} mensajes en el
-                portal · Último:{" "}
-                {date(
-                  data.messages.filter((m) => m.tag === k).at(-1)?.createdAt,
-                )}
-              </p>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const r = await api("templates/test", { key: k });
-                    setNotice(r.message);
-                  } catch (e) {
-                    setNotice((e as Error).message);
-                  }
-                }}
-              >
-                Enviarme una prueba
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (confirm("¿Restaurar el texto original?")) {
-                    await api("templates/reset", { key: k });
-                    setNotice(
-                      "Texto restaurado. Volvé a abrir Configuración para cargarlo.",
-                    );
-                  }
-                }}
-              >
-                Restaurar texto original
-              </button>
-              <div className="stack">
-                <CheckBox
-                  checked={t.enabled}
-                  onChange={(v) =>
-                    update("templates", {
-                      ...cfg.templates,
-                      [k]: { ...t, enabled: v },
-                    })
-                  }
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const r = await api("templates/test", {
+                        key: k,
+                        draft: t,
+                      });
+                      setNotice(r.message);
+                    } catch (e) {
+                      setNotice((e as Error).message);
+                    }
+                  }}
                 >
-                  Mensaje habilitado
-                </CheckBox>
-                <Field label="Título">
-                  <input
-                    value={t.title}
-                    onChange={(e) =>
+                  Enviarme una prueba
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm("¿Restaurar el texto original?")) {
+                      try {
+                        const result = await api<{
+                          template: (typeof cfg.templates)[string];
+                        }>("templates/reset", { key: k, preview: true });
+                        update("templates", {
+                          ...cfg.templates,
+                          [k]: result.template,
+                        });
+                        setNotice(
+                          "Texto restaurado. Guardá la configuración para aplicarlo.",
+                        );
+                      } catch (e) {
+                        setNotice((e as Error).message);
+                      }
+                    }
+                  }}
+                >
+                  Restaurar texto original
+                </button>
+                <div className="stack">
+                  <CheckBox
+                    checked={t.enabled}
+                    onChange={(v) =>
                       update("templates", {
                         ...cfg.templates,
-                        [k]: { ...t, title: e.target.value },
+                        [k]: { ...t, enabled: v },
                       })
                     }
-                  />
-                </Field>
-                <Field label="Texto">
-                  <textarea
-                    rows={4}
-                    value={t.body}
-                    onChange={(e) =>
-                      update("templates", {
-                        ...cfg.templates,
-                        [k]: { ...t, body: e.target.value },
-                      })
-                    }
-                  />
-                </Field>
+                  >
+                    Mensaje habilitado
+                  </CheckBox>
+                  <Field label="Título">
+                    <input
+                      value={t.title}
+                      onChange={(e) =>
+                        update("templates", {
+                          ...cfg.templates,
+                          [k]: { ...t, title: e.target.value },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="Texto">
+                    <textarea
+                      rows={4}
+                      value={t.body}
+                      onChange={(e) =>
+                        update("templates", {
+                          ...cfg.templates,
+                          [k]: { ...t, body: e.target.value },
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
               </div>
-            </details>
-          ))}
-        </section>
+            ))}
+          </section>
+        )}
+        {tab === "messages" && !selectedTemplate && <CustomAutomations data={data} cmd={cmd} onEditing={setCustomEditing} />}
         {notice && <div className="note good">{notice}</div>}
         <button
           className="primary"
+          disabled={!dirty}
           style={{ position: "sticky", bottom: 16, zIndex: 2 }}
         >
           Guardar configuración

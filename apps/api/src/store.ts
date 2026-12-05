@@ -14,6 +14,9 @@ const tables = [
   "campaigns",
   "audit",
   "outbox",
+  "invitationBatches",
+  "automations",
+  "automationPositions",
   "users",
   "sessions",
 ] as const;

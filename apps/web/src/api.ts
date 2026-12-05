@@ -37,6 +37,17 @@ export const date = (s?: string) =>
         timeZone: "America/Argentina/Mendoza",
       })
     : "—";
+export const argentinaDateInput = (value: string) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Mendoza",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+};
 export const labels: Record<string, string> = {
   more: "Falta información",
   approved: "Aprobada",

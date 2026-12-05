@@ -4,7 +4,9 @@ async function call(path, body, cookie) {
   const r = await fetch(root + path, {
     method: body === undefined ? "GET" : "POST",
     headers: {
-      Origin: process.env.TEST_API_URL ? new URL(root).origin : "http://localhost:4010",
+      Origin: process.env.TEST_API_URL
+        ? new URL(root).origin
+        : "http://localhost:4010",
       "Content-Type": "application/json",
       ...(cookie ? { Cookie: cookie } : {}),
     },
@@ -45,6 +47,7 @@ const registered = await call("register", {
   accepted: true,
 });
 assert.equal(registered.status, 201, JSON.stringify(registered.data));
+assert.equal(registered.data.registrationCreated, true);
 const pending = await call("login", { login: email, password });
 assert.match(pending.data.message, /revisión/);
 const c = (await call("state", undefined, admin.cookie)).data.customers.find(
@@ -92,7 +95,12 @@ const view = (await call("state", undefined, login.cookie)).data;
 assert.equal(view.customers[0].status, "active");
 assert.equal(view.vouchers.filter((v) => v.kind === "welcome").length, 1);
 const approvedState = (await call("state", undefined, admin.cookie)).data;
-assert.equal(approvedState.outbox.filter((o) => o.to === email && /Bienvenida/i.test(o.subject)).length, 1);
+assert.equal(
+  approvedState.outbox.filter(
+    (o) => o.to === email && /Bienvenida/i.test(o.subject),
+  ).length,
+  1,
+);
 assert.equal(
   (await call("login", { login: "30412887", password: "MorowaDemo2026!" }))
     .status,
@@ -101,24 +109,61 @@ assert.equal(
 for (const e of [email, "missing@example.invalid"]) {
   const recovery = await call("recover", { email: e });
   assert.equal(recovery.status, 201);
-  assert.match(recovery.data.message, /Modo demostración.*no se envían correos reales/);
+  assert.match(
+    recovery.data.message,
+    /Modo demostración.*no se envían correos reales/,
+  );
 }
 const recoveryState = (await call("state", undefined, admin.cookie)).data;
-const recoveryMail = recoveryState.outbox.find((o) => o.to === email && /Recuperá tu acceso/.test(o.subject));
-assert.ok(recoveryMail, "La recuperación debe generar un correo para la clienta");
+const recoveryMail = recoveryState.outbox.find(
+  (o) => o.to === email && /Recuperá tu acceso/.test(o.subject),
+);
+assert.ok(
+  recoveryMail,
+  "La recuperación debe generar un correo para la clienta",
+);
 // Admin state deliberately hides email bodies/tokens. Exercise the same reset
 // endpoint with a separate demo account and the authorized copy-link action.
-const resetFixture = recoveryState.customers.find((x) => x.status === "active" && x.email === "clienta0@example.invalid");
+const resetFixture = recoveryState.customers.find(
+  (x) => x.status === "active" && x.email === "clienta0@example.invalid",
+);
 assert.ok(resetFixture);
-const resetLink = await call("invite", { customerId: resetFixture.id, reset: true, copyOnly: true }, admin.cookie);
+const resetLink = await call(
+  "invite",
+  { customerId: resetFixture.id, reset: true, copyOnly: true },
+  admin.cookie,
+);
 assert.equal(resetLink.status, 201);
 const recoveryToken = resetLink.data.link.split("#activar/")[1];
 assert.ok(recoveryToken);
+const recoveryInfo = await call("activation-info", { token: recoveryToken });
+assert.ok(Date.parse(recoveryInfo.data.expiresAt) - Date.now() > 3.9 * 3600000);
+assert.ok(Date.parse(recoveryInfo.data.expiresAt) - Date.now() <= 4 * 3600000);
 const newPassword = "ClaveRenovadaPrueba123!";
-assert.equal((await call("activate", { token: recoveryToken, password: newPassword })).status, 201);
-assert.equal((await call("login", { login: resetFixture.email, password: "MorowaDemo2026!" })).status, 401);
-assert.equal((await call("login", { login: resetFixture.email, password: newPassword })).status, 201);
-assert.equal((await call("activate", { token: recoveryToken, password: newPassword })).status, 400);
+assert.equal(
+  (await call("activate", { token: recoveryToken, password: newPassword }))
+    .status,
+  201,
+);
+assert.equal(
+  (
+    await call("login", {
+      login: resetFixture.email,
+      password: "MorowaDemo2026!",
+    })
+  ).status,
+  401,
+);
+assert.equal(
+  (await call("login", { login: resetFixture.email, password: newPassword }))
+    .status,
+  201,
+);
+assert.equal(
+  (await call("activate", { token: recoveryToken, password: newPassword }))
+    .status,
+  400,
+);
 const preloaded = await call(
   "command",
   {
@@ -140,7 +185,14 @@ const link = await call(
 );
 assert.equal(link.status, 201);
 const token = link.data.link.split("#activar/")[1];
-assert.equal((await call("activation-info", { token })).status, 201);
+const activationInfo = await call("activation-info", { token });
+assert.equal(activationInfo.status, 201);
+assert.ok(
+  Date.parse(activationInfo.data.expiresAt) - Date.now() > 47.9 * 3600000,
+);
+assert.ok(
+  Date.parse(activationInfo.data.expiresAt) - Date.now() <= 48 * 3600000,
+);
 assert.equal(
   (await call("activate", { token, password, accepted: false })).status,
   400,
@@ -153,11 +205,182 @@ assert.equal(
   400,
 );
 assert.equal((await call("team", undefined, seller.cookie)).status, 400);
+const shared = await call(
+  "team",
+  {
+    name: "Ventas",
+    email: "ventas",
+    role: "seller",
+    password: "ClaveVentas123!",
+  },
+  admin.cookie,
+);
+assert.equal(shared.status, 201, JSON.stringify(shared.data));
+const sharedLogin = await call("login", {
+  login: "ventas",
+  password: "ClaveVentas123!",
+});
+assert.equal(sharedLogin.status, 201);
+const sharedUser = (await call("team", undefined, admin.cookie)).data.find(
+  (u) => u.login === "ventas",
+);
+assert.equal(
+  (await call("team", { id: sharedUser.id, role: "admin" }, admin.cookie))
+    .status,
+  400,
+);
+assert.equal(
+  (
+    await call(
+      "team",
+      { id: sharedUser.id, password: "OtraClaveVentas123!" },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+assert.equal((await call("state", undefined, sharedLogin.cookie)).status, 401);
+assert.equal(
+  (await call("login", { login: "ventas", password: "OtraClaveVentas123!" }))
+    .status,
+  201,
+);
+const staffInvite = await call(
+  "team",
+  {
+    name: "Equipo Demo",
+    email: `equipo${n}@example.invalid`,
+    role: "seller",
+    copyOnly: true,
+  },
+  admin.cookie,
+);
+assert.equal(staffInvite.status, 201, JSON.stringify(staffInvite.data));
+const staffInfo = await call("activation-info", {
+  token: staffInvite.data.link.split("#activar/")[1],
+});
+assert.ok(Date.parse(staffInfo.data.expiresAt) - Date.now() > 47.9 * 3600000);
+assert.ok(Date.parse(staffInfo.data.expiresAt) - Date.now() <= 48 * 3600000);
 assert.equal(
   (await call("ticket/photo?id=missing", undefined, login.cookie)).status,
   400,
 );
 assert.equal((await call("reports", undefined, login.cookie)).status, 400);
+const balanceName = `Saldo Demo ${n}`;
+assert.equal(
+  (
+    await call(
+      "command",
+      {
+        action: "customer.create",
+        input: {
+          name: balanceName,
+          email: `saldo${n}@example.invalid`,
+          hasAccount: true,
+        },
+      },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+const balanceState = (await call("state", undefined, admin.cookie)).data;
+balanceState.config.accountChangeConfirmPercent = 0;
+assert.equal(
+  (
+    await call(
+      "command",
+      { action: "config.save", input: balanceState.config },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+const balanceCustomer = balanceState.customers.find(
+  (customer) => customer.name === balanceName,
+);
+const csv = `Cliente,Saldo,15 dias,30 dias,60 dias,90 dias,+90 dias\n${balanceName},100,0,0,0,0,100\n`;
+const importBody = {
+  base64: Buffer.from(csv).toString("base64"),
+  kind: "balances",
+  fileDate: balanceState.now.slice(0, 10),
+  zeroMissing: false,
+  selection: [{ row: 2 }],
+};
+const plan = await call("import/plan", importBody, admin.cookie);
+assert.equal(plan.status, 201, JSON.stringify(plan.data));
+assert.equal(plan.data.requiresExtraConfirmation, true);
+assert.equal(
+  (
+    await call(
+      "import/confirm",
+      { ...importBody, fingerprint: plan.data.fingerprint },
+      admin.cookie,
+    )
+  ).status,
+  400,
+);
+assert.equal(
+  (
+    await call(
+      "command",
+      {
+        action: "account.state",
+        input: { customerId: balanceCustomer.id, state: "Bloqueada" },
+      },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+assert.equal(
+  (
+    await call(
+      "import/confirm",
+      {
+        ...importBody,
+        fingerprint: plan.data.fingerprint,
+        confirmMassChange: true,
+      },
+      admin.cookie,
+    )
+  ).status,
+  400,
+);
+assert.equal(
+  (
+    await call(
+      "command",
+      {
+        action: "account.state",
+        input: { customerId: balanceCustomer.id, state: "Activa" },
+      },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+const updatedPlan = await call("import/plan", importBody, admin.cookie);
+assert.equal(
+  (
+    await call(
+      "import/confirm",
+      {
+        ...importBody,
+        fingerprint: updatedPlan.data.fingerprint,
+        confirmMassChange: true,
+      },
+      admin.cookie,
+    )
+  ).status,
+  201,
+);
+assert.equal(
+  (await call("state", undefined, admin.cookie)).data.customers.find(
+    (customer) => customer.id === balanceCustomer.id,
+  ).accountStatus,
+  "Vencida",
+);
 console.log(
-  "Email, registro, aprobación por rol, bienvenida única, activación sin email, enlace de un uso, permisos y recuperación neutral: OK",
+  "Registro, activación, permisos e importación con confirmación y protección ante cambios: OK",
 );
